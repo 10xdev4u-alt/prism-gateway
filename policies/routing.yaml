@@ -1,0 +1,57 @@
+version: 1
+
+# Decisions are probabilities, not booleans.
+#   injection: block when P(injection) >= this.
+#   band: width around the threshold that counts as "uncertain". Inside the
+#         band, Stage 1 re-asks Prism once with a clarifying note.
+thresholds:
+  injection: 0.5
+  band: 0.12
+
+# Ladders are ordered cheapest-first. The cascade escalates down each ladder
+# only while the Prism judge's P(quality >= 3) is below the floor.
+ladders:
+  base:
+    - sarvam-105b
+    - glm5.3-flash
+    - glm5.3
+  chitchat:
+    - sarvam-105b
+  indic:
+    - sarvam-105b
+    - glm5.3-flash
+    - glm5.3
+  grounded:
+    - sarvam-105b
+    - glm5.3-flash
+    - glm5.3
+  long_context:
+    - glm5.3-flash
+    - glm5.3
+  code:
+    - glm5.3-flash
+    - glm5.3
+  hard:
+    - glm5.3
+    - deepseekv4-pro
+
+cascade:
+  enabled: true
+  judgeThreshold: 0.6
+  maxEscalations: 2
+  maxCostPerRequest: 2.0
+  judgeModel: sarvam-prism
+
+cache:
+  enabled: true
+  similarityThreshold: 0.93
+  validityThreshold: 0.6
+  ttlSeconds: 3600
+  maxEntries: 500
+
+defaults:
+  maxTokens: 1024
+  temperature: 0.3
+  qualityFloor: 0.6
+  costCeiling: 2.0
+  reask: 1
