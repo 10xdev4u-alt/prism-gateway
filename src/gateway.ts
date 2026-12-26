@@ -1,0 +1,280 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Pipeline } from "./pipeline.ts";
+import type { Sarvam } from "./sarvam.ts";
+import type { TraceStore } from "./trace.ts";
+import type { ChatMessage, ChatRequest, RequestDial } from "./types.ts";
+
+export interface GatewayOptions {
+  pipeline: Pipeline;
+  store: TraceStore;
+  client: Sarvam;
+  dataDir: string;
+  mockUpstream: boolean;
+  maxBodyBytes: number;
+  webDir?: string;
+}
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "access-control-allow-origin": "*",
+    ...headers,
+  });
+  res.end(payload);
+}
+
+async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > limit) throw new HttpError(413, "Request body too large");
+    chunks.push(buf);
+  }
+  if (size === 0) throw new HttpError(400, "Empty request body");
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "Body must be valid JSON");
+  }
+}
+
+function parseDial(headers: IncomingMessage["headers"]): RequestDial {
+  const dial: RequestDial = {};
+  const q = headers["x-quality-floor"];
+  const c = headers["x-cost-ceiling"];
+  if (typeof q === "string" && q.trim() !== "") {
+    const n = Number(q);
+    if (Number.isFinite(n) && n >= 0 && n <= 1) dial.qualityFloor = n;
+  }
+  if (typeof c === "string" && c.trim() !== "") {
+    const n = Number(c);
+    if (Number.isFinite(n) && n >= 0) dial.costCeiling = n;
+  }
+  return dial;
+}
+
+function isValidChatRequest(body: unknown): body is ChatRequest {
+  if (!body || typeof body !== "object") return false;
+  const b = body as Record<string, unknown>;
+  if (!Array.isArray(b.messages) || b.messages.length === 0) return false;
+  return b.messages.every(
+    (m) =>
+      m &&
+      typeof m === "object" &&
+      typeof (m as ChatMessage).role === "string" &&
+      typeof (m as ChatMessage).content === "string" &&
+      ["system", "user", "assistant", "tool"].includes((m as ChatMessage).role),
+  );
+}
+
+function sseChunks(res: ServerResponse, completion: { id: string; content: string; model: string }): void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "access-control-allow-origin": "*",
+    "x-gateway-trace": completion.id,
+    "x-gateway-model": completion.model,
+  });
+  const created = Math.floor(Date.now() / 1000);
+  const send = (delta: Record<string, string>, finish: string | null = null): void => {
+    const chunk = {
+      id: completion.id,
+      object: "chat.completion.chunk",
+      created,
+      model: completion.model,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    };
+    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+  };
+  send({ role: "assistant", content: "" });
+  const text = completion.content;
+  const step = 180;
+  for (let i = 0; i < text.length; i += step) {
+    send({ content: text.slice(i, i + step) });
+  }
+  send({}, "stop");
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
+
+export function createGatewayServer(opts: GatewayOptions): Server {
+  const { pipeline, store, client } = opts;
+  const webDir = opts.webDir ?? fileURLToPath(new URL("../web", import.meta.url));
+  const feedbackFile = join(opts.dataDir, "feedback.jsonl");
+
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const method = req.method ?? "GET";
+    const url = new URL(req.url ?? "/", "http://gateway.local");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
+        "access-control-allow-headers": "content-type,authorization,x-quality-floor,x-cost-ceiling",
+      });
+      res.end();
+      return;
+    }
+
+    if (method === "GET" && path === "/") {
+      res.writeHead(302, { location: "/dashboard" });
+      res.end();
+      return;
+    }
+
+    if (method === "GET" && path === "/health") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "prism-gateway",
+        upstream: opts.mockUpstream ? "mock" : "sarvam",
+        uptimeSeconds: Math.round(process.uptime()),
+      });
+      return;
+    }
+
+    if (method === "GET" && path === "/dashboard") {
+      try {
+        const html = readFileSync(join(webDir, "dashboard.html"), "utf8");
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+        res.end(html);
+      } catch {
+        sendJson(res, 404, { error: { message: "dashboard.html not found" } });
+      }
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/models") {
+      try {
+        const catalog = await client.catalog();
+        sendJson(res, 200, { object: "list", data: catalog });
+      } catch (e) {
+        sendJson(res, 502, { error: { message: `catalog unavailable: ${e instanceof Error ? e.message : e}` } });
+      }
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/stats") {
+      sendJson(res, 200, { ...store.stats(), ledger: store.verifyLedger(), upstream: opts.mockUpstream ? "mock" : "sarvam" });
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/ledger/verify") {
+      sendJson(res, 200, store.verifyLedger());
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/traces") {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 50)));
+      sendJson(res, 200, { traces: store.recent(limit) });
+      return;
+    }
+
+    if (method === "GET" && path.startsWith("/v1/traces/")) {
+      const id = decodeURIComponent(path.slice("/v1/traces/".length));
+      const trace = store.get(id);
+      if (!trace) {
+        sendJson(res, 404, { error: { message: `trace ${id} not found` } });
+        return;
+      }
+      sendJson(res, 200, trace);
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/feedback") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { traceId?: string; verdict?: string; note?: string };
+      if (!body.traceId || !["good", "bad"].includes(body.verdict ?? "")) {
+        throw new HttpError(400, 'feedback needs {"traceId": "...", "verdict": "good" | "bad"}');
+      }
+      const row = { at: new Date().toISOString(), traceId: body.traceId, verdict: body.verdict, note: body.note ?? "" };
+      appendFileSync(feedbackFile, JSON.stringify(row) + "\n");
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/chat/completions") {
+      const body = await readJson(req, opts.maxBodyBytes);
+      if (!isValidChatRequest(body)) {
+        throw new HttpError(400, "chat/completions needs a non-empty messages array of {role, content}");
+      }
+      const dial = parseDial(req.headers);
+      const completion = await pipeline.complete(body, dial);
+      const trace = completion.trace;
+      const gateway = {
+        trace_id: trace.id,
+        ladder: trace.plan?.ladder ?? null,
+        model: completion.model,
+        cost_inr: Number(trace.costInr.toFixed(6)),
+        escalations: trace.escalations ?? 0,
+        quality: trace.quality ?? null,
+        cached: trace.cache?.hit ?? false,
+        blocked: trace.status === "blocked",
+        latency_ms: trace.latencyMs,
+      };
+      const headers: Record<string, string> = {
+        "x-gateway-trace": trace.id,
+        "x-gateway-model": completion.model,
+        "x-gateway-cost-inr": String(gateway.cost_inr),
+        "x-gateway-cache": String(gateway.cached),
+      };
+      if (body.stream) {
+        sseChunks(res, completion);
+        return;
+      }
+      const usage = trace.usage ?? { input: 0, output: 0, cachedInput: 0 };
+      sendJson(
+        res,
+        200,
+        {
+          id: trace.id,
+          object: "chat.completion",
+          created: Math.floor(Date.now() / 1000),
+          model: completion.model,
+          choices: [{ index: 0, message: { role: "assistant", content: completion.content }, finish_reason: "stop" }],
+          usage: {
+            prompt_tokens: usage.input,
+            completion_tokens: usage.output,
+            total_tokens: usage.input + usage.output,
+          },
+          gateway,
+        },
+        headers,
+      );
+      return;
+    }
+
+    sendJson(res, 404, { error: { message: `no route for ${method} ${path}` } });
+  };
+
+  return createServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (e instanceof HttpError) {
+        sendJson(res, e.status, { error: { message: e.message, type: "invalid_request_error" } });
+        return;
+      }
+      sendJson(res, 500, {
+        error: { message: e instanceof Error ? e.message : String(e), type: "gateway_error" },
+      });
+    });
+  });
+}
