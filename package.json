@@ -1,0 +1,25 @@
+{
+  "name": "prism-gateway",
+  "version": "0.1.0",
+  "description": "Decision-native LLM gateway for Sarvam Token Factory. Sarvam Prism decides before a token is generated.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "eval": "node src/eval/run.ts",
+    "replay": "node src/cli/replay.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
