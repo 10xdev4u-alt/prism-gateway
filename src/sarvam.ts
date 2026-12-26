@@ -1,0 +1,189 @@
+import { estimateTokens } from "./cost.ts";
+import type {
+  ChatMessage,
+  ChatResult,
+  ChatUsage,
+  ModelInfo,
+  PrismQuestion,
+  PrismResponse,
+} from "./types.ts";
+
+export interface Sarvam {
+  decide(state: string, questions: Record<string, PrismQuestion>, model?: string): Promise<PrismResponse>;
+  chat(
+    messages: ChatMessage[],
+    model: string,
+    opts?: { temperature?: number; maxTokens?: number },
+  ): Promise<ChatResult>;
+  embed(texts: string[]): Promise<number[][]>;
+  catalog(): Promise<ModelInfo[]>;
+}
+
+export interface SarvamClientOptions {
+  apiKey: string;
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  maxRetries?: number;
+  timeoutMs?: number;
+  catalogTtlMs?: number;
+}
+
+export class SarvamError extends Error {
+  status: number;
+  body: string;
+  constructor(status: number, body: string, message?: string) {
+    super(message ?? `Sarvam API ${status}: ${body.slice(0, 400)}`);
+    this.name = "SarvamError";
+    this.status = status;
+    this.body = body;
+  }
+  get retryable(): boolean {
+    return this.status === 429 || this.status >= 500 || this.status === 408;
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export class SarvamClient implements Sarvam {
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly maxRetries: number;
+  private readonly timeoutMs: number;
+  private readonly catalogTtlMs: number;
+  private catalogCache: { at: number; models: ModelInfo[] } | null = null;
+
+  constructor(options: SarvamClientOptions) {
+    this.apiKey = options.apiKey;
+    this.baseUrl = (options.baseUrl ?? "https://api.sarvam.ai").replace(/\/$/, "");
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.maxRetries = options.maxRetries ?? 3;
+    this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.catalogTtlMs = options.catalogTtlMs ?? 10 * 60 * 1000;
+  }
+
+  private async request<T>(path: string, init: RequestInit, auth = true): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        ...(init.headers as Record<string, string> | undefined),
+      };
+      if (auth) headers["api-subscription-key"] = this.apiKey;
+      try {
+        const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+          ...init,
+          headers,
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          const err = new SarvamError(res.status, text);
+          if (!err.retryable || attempt === this.maxRetries) throw err;
+          lastError = err;
+        } else {
+          return (await res.json()) as T;
+        }
+      } catch (e) {
+        if (e instanceof SarvamError) {
+          lastError = e;
+        } else {
+          lastError = e;
+          if (attempt === this.maxRetries) throw e;
+        }
+      }
+      const backoff = 250 * 2 ** attempt + Math.floor(Math.random() * 100);
+      await sleep(backoff);
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  async decide(
+    state: string,
+    questions: Record<string, PrismQuestion>,
+    model = "sarvam-prism",
+  ): Promise<PrismResponse> {
+    const body = { model, state, questions };
+    const json = await this.request<PrismResponse>("/v2/systemone", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return json;
+  }
+
+  async chat(
+    messages: ChatMessage[],
+    model: string,
+    opts: { temperature?: number; maxTokens?: number } = {},
+  ): Promise<ChatResult> {
+    const started = Date.now();
+    const body: Record<string, unknown> = { model, messages };
+    if (opts.temperature !== undefined) body.temperature = opts.temperature;
+    if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
+
+    const json = await this.request<{
+      choices?: Array<{ message?: { content?: string | null }; finish_reason?: string }>;
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        cached_input_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      };
+    }>("/v2/chat/completions", { method: "POST", body: JSON.stringify(body) });
+
+    const content = json.choices?.[0]?.message?.content ?? "";
+    const u = json.usage ?? {};
+    const usage: ChatUsage = {
+      input: u.input_tokens ?? u.prompt_tokens ?? estimateTokens(messages.map((m) => m.content).join("\n")),
+      output: u.output_tokens ?? u.completion_tokens ?? estimateTokens(content),
+      cachedInput: u.cached_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0,
+    };
+    return {
+      content,
+      model,
+      usage,
+      finishReason: json.choices?.[0]?.finish_reason,
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  async embed(texts: string[]): Promise<number[][]> {
+    const json = await this.request<{
+      data?: Array<{ embedding: number[]; index?: number }>;
+    }>("/v2/embeddings", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "embeddinggemma-2",
+        input: texts.map((t) => `title: none | text: ${t}`),
+      }),
+    });
+    const data = json.data ?? [];
+    return data.map((d) => d.embedding);
+  }
+
+  async catalog(): Promise<ModelInfo[]> {
+    const now = Date.now();
+    if (this.catalogCache && now - this.catalogCache.at < this.catalogTtlMs) {
+      return this.catalogCache.models;
+    }
+    const json = await this.request<{ data?: ModelInfo[] }>("/v2/models", { method: "GET" }, false);
+    const models = json.data ?? [];
+    this.catalogCache = { at: now, models };
+    return models;
+  }
+}
+
+/**
+ * A minimal helper used only by the evaluation harness: ask Prism the quality
+ * question directly and return P(score >= 3).
+ */
+export function passProbability(probabilities: Record<string, number> | undefined): number {
+  if (!probabilities) return 0;
+  let sum = 0;
+  for (const [k, v] of Object.entries(probabilities)) {
+    if (Number(k) >= 3) sum += v;
+  }
+  return Math.min(1, Math.max(0, sum));
+}
