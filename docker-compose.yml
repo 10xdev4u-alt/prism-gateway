@@ -1,0 +1,15 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      SARVAM_API_KEY: ${SARVAM_API_KEY:?set SARVAM_API_KEY in your environment}
+      DATA_DIR: /data
+      MOCK_UPSTREAM: ${MOCK_UPSTREAM:-0}
+    volumes:
+      - gw-data:/data
+    restart: unless-stopped
+
+volumes:
+  gw-data:
