@@ -14,26 +14,28 @@ ladders:
   base:
     - sarvam-105b
     - glm5.3-flash
-    - glm5.3
+    - deepseekv4.1-flash-1214
   chitchat:
     - sarvam-105b
   indic:
     - sarvam-105b
     - glm5.3-flash
-    - glm5.3
+    - deepseekv4.1-flash-1214
   grounded:
     - sarvam-105b
     - glm5.3-flash
-    - glm5.3
+    - deepseekv4.1-flash-1214
   long_context:
     - glm5.3-flash
-    - glm5.3
+    - deepseekv4.1-flash-1214
   code:
     - glm5.3-flash
-    - glm5.3
+    - deepseekv4.1-flash-1214
+    - sarvam-105b
   hard:
-    - glm5.3
-    - deepseekv4-pro
+    - glm5.3-flash
+    - deepseekv4.1-flash-1214
+    - qwen38-27b
 
 cascade:
   enabled: true

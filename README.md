@@ -55,7 +55,7 @@ A policy threshold is a probability, not a boolean. If a decision lands inside t
 
 ### 3 · Cascade with Prism as the judge
 
-`src/cascade.ts` starts at the cheapest rung of the chosen ladder (usually `sarvam-105b`). After a draft comes back, Prism answers one `score` question — `{request, draft model, draft}` — and the gateway computes `P(score ≥ 3)`. Below the quality floor it escalates one rung (to `glm5.3-flash`, then `glm5.3`, …) up to `maxEscalations` and a per-request cost ceiling.
+`src/cascade.ts` starts at the cheapest rung of the chosen ladder (usually `sarvam-105b`). After a draft comes back, Prism answers one `score` question — `{request, draft model, draft}` — and the gateway computes `P(score ≥ 3)`. Below the quality floor it escalates one rung (`glm5.3-flash`, then `deepseekv4.1-flash-1214`, …) up to `maxEscalations` and a per-request cost ceiling. A model that is not enabled for the organisation is skipped and the next rung is tried.
 
 ### 4 · The cache does not trust itself
 

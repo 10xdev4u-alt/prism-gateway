@@ -68,7 +68,7 @@ test("high complexity routes to the hard ladder", () => {
     answers({ complexity: { type: "score", score: 3, confidence: 0.8 } }),
   );
   assert.equal(plan.ladder, "hard");
-  assert.equal(plan.models[0], "glm5.3");
+  assert.equal(plan.models[0], "glm5.3-flash");
 });
 
 test("long context beats every other rule", () => {

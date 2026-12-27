@@ -16,6 +16,8 @@ export interface Attempt {
   /** Expected quality level 0..4. */
   qualityScore?: number;
   accepted: boolean;
+  /** Set when the model call itself failed (e.g. model not enabled for the org). */
+  error?: string;
 }
 
 export interface CascadeResult {
@@ -93,10 +95,26 @@ export async function runCascade(input: CascadeInput): Promise<CascadeResult> {
 
   for (let i = 0; i < maxAttempts; i++) {
     model = models[i] as string;
-    const res = await client.chat(messages, model, {
-      temperature: input.temperature,
-      maxTokens: input.maxTokens,
-    });
+    let res;
+    try {
+      res = await client.chat(messages, model, {
+        temperature: input.temperature,
+        maxTokens: input.maxTokens,
+      });
+    } catch (e) {
+      attempts.push({
+        model,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        costInr: 0,
+        latencyMs: 0,
+        accepted: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      if (i === maxAttempts - 1) throw e;
+      continue;
+    }
     const modelCost = costOf(catalog, model, {
       input: res.usage.input,
       cachedInput: res.usage.cachedInput,
