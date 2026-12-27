@@ -10,7 +10,7 @@
  * Run:  npm run eval -- --limit 20
  *       MOCK_UPSTREAM=1 npm run eval      (offline smoke test, mock numbers)
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SemanticCache } from "../cache.ts";
@@ -113,10 +113,25 @@ async function main(): Promise<void> {
   const promptsPath = resolve(ROOT, arg("prompts", "eval/prompts.jsonl") as string);
   const outPath = resolve(ROOT, arg("out", "reports/eval-report.md") as string);
   const limit = Number(arg("limit", "0"));
-  const concurrency = Math.max(1, Number(arg("concurrency", "4")));
+  const concurrency = Math.max(1, Number(arg("concurrency", "6")));
   const mock = hasFlag("mock") || process.env.MOCK_UPSTREAM === "1" || !process.env.SARVAM_API_KEY;
 
   const prompts = readPrompts(promptsPath).slice(0, limit > 0 ? limit : undefined);
+  const resume = hasFlag("resume");
+  const rowsFile = resolve(dirname(outPath), "eval-rows.jsonl");
+  const collected = new Map<string, Row>();
+  if (resume && existsSync(rowsFile)) {
+    for (const line of readFileSync(rowsFile, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line) as Row;
+        collected.set(`${r.strategy}|${r.id}`, r);
+      } catch {
+        // ignore a torn tail line
+      }
+    }
+    console.log(`[eval] resuming with ${collected.size} rows already collected`);
+  }
   const policy = loadPolicy(resolve(ROOT, arg("policy", "policies/routing.yaml") as string));
 
   const client: Sarvam = mock
@@ -192,13 +207,18 @@ async function main(): Promise<void> {
   for (const strategy of strategies) {
     let done = 0;
     const results = await mapLimit(prompts, concurrency, async (p) => {
+      const cached = collected.get(`${strategy.name}|${p.id}`);
+      if (cached) {
+        done += 1;
+        return cached;
+      }
       try {
         const answer = await strategy.run(p);
         let judged: { pass: number; score: number } | null = null;
         if (!p.attack) judged = await judge(client, p.prompt, answer);
         done += 1;
         if (done % 10 === 0 || done === prompts.length) console.log(`[eval] ${strategy.name}: ${done}/${prompts.length}`);
-        return {
+        const row = {
           id: p.id,
           lang: p.lang,
           cls: p.class,
@@ -211,6 +231,9 @@ async function main(): Promise<void> {
           blocked: Boolean(answer.blocked),
           model: answer.model,
         } satisfies Row;
+        appendFileSync(rowsFile, JSON.stringify(row) + "\n");
+        collected.set(`${strategy.name}|${p.id}`, row);
+        return row;
       } catch (e) {
         console.error(`[eval] ${strategy.name} ${p.id} failed: ${e instanceof Error ? e.message : e}`);
         return {
