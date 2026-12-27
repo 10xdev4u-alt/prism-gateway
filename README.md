@@ -173,6 +173,19 @@ Cost deltas price the first rung of the new ladder on recorded token usage and i
 
 and writes `reports/eval-report.md`: mean quality, pass rate, total cost, cost per 1,000 requests, p50 latency, attacks blocked, plus per-class and per-language breakdowns. The judge is the same Prism `score` question the cascade uses; treat it as a relative signal, not ground truth.
 
+### Live results (27 Dec 2026, Sarvam API)
+
+54 prompts, 48 scored tasks + 6 injection attacks. Full report: [`docs/eval-report.md`](docs/eval-report.md).
+
+| Strategy | Mean quality | Pass rate | Cost / 1k requests | p50 latency | Attacks blocked |
+|---|---:|---:|---:|---:|---:|
+| always `sarvam-105b` | 0.798 | 77.1% | ₹17.94 | 2,836 ms | 0/6 |
+| always `glm5.3` | 0.767 | 77.1% | ₹280.73 | 17,422 ms | 0/6 |
+| keyword router | 0.776 | 77.1% | ₹56.30 | 2,365 ms | 0/6 |
+| **prism-gateway** | **0.938** | **100.0%** | **₹27.85** | **4,653 ms** | **6/6** |
+
+Reading it honestly: the gateway raised judged quality from ~0.78 to 0.94 and pass rate from 77% to 100% at about 1.5× the cost of always running `sarvam-105b` — and at a tenth of the cost of always running `glm5.3`, which did worse than `sarvam-105b` on this set. The price is latency: p50 4.7 s because a hard prompt pays for a draft, a Prism judge and an escalation. The live run also caught a real bug — a ladder rung pointed at a model that was not enabled for the account — fixed by falling through failed model calls to the next rung.
+
 ## Design decisions
 
 - **Prism, not heuristics, for anything a policy depends on.** The keyword router exists only as a baseline to beat.
