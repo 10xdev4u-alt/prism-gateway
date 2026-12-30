@@ -248,6 +248,18 @@ export class MockSarvam implements Sarvam {
     return { text: `[mock ${targetLanguageCode}] ${input}`, sourceLanguage: "en-IN" };
   }
 
+  async transcribe(audio: Uint8Array): Promise<{ transcript: string; languageCode?: string; languageProbability?: number }> {
+    return {
+      transcript: `mock transcript of ${audio.byteLength} bytes`,
+      languageCode: "en-IN",
+      languageProbability: 0.99,
+    };
+  }
+
+  async speak(text: string, opts: { languageCode: string; speaker?: string }): Promise<{ audioBase64: string; codec: string }> {
+    return { audioBase64: Buffer.from(`mock audio ${opts.languageCode}: ${text}`).toString("base64"), codec: "wav" };
+  }
+
   async catalog(): Promise<ModelInfo[]> {
     return MOCK_CATALOG;
   }

@@ -17,6 +17,11 @@ export interface Sarvam {
   ): Promise<ChatResult>;
   embed(texts: string[]): Promise<number[][]>;
   translate(input: string, targetLanguageCode: string, sourceLanguageCode?: string): Promise<{ text: string; sourceLanguage?: string }>;
+  transcribe(
+    audio: Uint8Array,
+    opts?: { languageCode?: string; mode?: string; mimeType?: string; filename?: string },
+  ): Promise<{ transcript: string; languageCode?: string; languageProbability?: number }>;
+  speak(text: string, opts: { languageCode: string; speaker?: string }): Promise<{ audioBase64: string; codec: string }>;
   catalog(): Promise<ModelInfo[]>;
 }
 
@@ -186,6 +191,48 @@ export class SarvamClient implements Sarvam {
       detected ??= json.source_language_code;
     }
     return { text: parts.join(" "), sourceLanguage: detected };
+  }
+
+  async transcribe(
+    audio: Uint8Array,
+    opts: { languageCode?: string; mode?: string; mimeType?: string; filename?: string } = {},
+  ): Promise<{ transcript: string; languageCode?: string; languageProbability?: number }> {
+    const form = new FormData();
+    form.append("model", "saaras:v4");
+    form.append("mode", opts.mode ?? "transcribe");
+    if (opts.languageCode) form.append("language_code", opts.languageCode);
+    form.append("file", new Blob([audio as unknown as BlobPart], { type: opts.mimeType ?? "audio/wav" }), opts.filename ?? "audio.wav");
+    const res = await this.fetchImpl(`${this.baseUrl}/speech-to-text`, {
+      method: "POST",
+      headers: { "api-subscription-key": this.apiKey },
+      body: form,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) throw new SarvamError(res.status, await res.text());
+    const json = (await res.json()) as {
+      transcript?: string;
+      language_code?: string | null;
+      language_probability?: number;
+    };
+    return {
+      transcript: json.transcript ?? "",
+      languageCode: json.language_code ?? undefined,
+      languageProbability: json.language_probability,
+    };
+  }
+
+  async speak(text: string, opts: { languageCode: string; speaker?: string }): Promise<{ audioBase64: string; codec: string }> {
+    const json = await this.request<{ audios?: string[] }>("/text-to-speech", {
+      method: "POST",
+      body: JSON.stringify({
+        text,
+        language_code: opts.languageCode,
+        model: "bulbul:v4-flash",
+        speaker: opts.speaker ?? "simran_en_customer",
+        output_audio_codec: "wav",
+      }),
+    });
+    return { audioBase64: json.audios?.[0] ?? "", codec: "wav" };
   }
 
   async catalog(): Promise<ModelInfo[]> {

@@ -41,6 +41,7 @@ async function main(): Promise<void> {
     mockUpstream: useMock,
     maxBodyBytes: config.maxBodyBytes,
     apiKey: config.gatewayApiKey || undefined,
+    rateLimitRpm: config.rateLimitRpm,
   });
 
   server.listen(config.port, config.host, () => {

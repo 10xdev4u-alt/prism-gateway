@@ -90,7 +90,21 @@ curl -s localhost:8787/v1/tools/check -H 'content-type: application/json' \
 # → {"action":"block","reasons":["tool_destructive"],"probabilities":{...}}
 ```
 
-### 10 · Decisions as a service
+### 10 · Voice front door
+
+Three audio routes share the same control plane:
+
+- `POST /v1/audio/transcribe` — base64 WAV → Saaras v4 transcript (`{audio}` → `{transcript, language_code}`).
+- `POST /v1/audio/speak` — text → Bulbul v4 Flash speech (`{text, language_code}` → `{audio, audio_codec}`).
+- `POST /v1/audio/chat` — the whole loop: Saaras transcript → the same triage/cascade pipeline → Bulbul reply audio. Returns `{transcript, answer, audio, gateway}`.
+
+```bash
+# one round trip: audio in, answer text and audio out
+curl -s localhost:8787/v1/audio/chat -H 'content-type: application/json' \
+  -d '{"audio": "<base64 wav>", "language": "hi-IN"}'
+```
+
+### 11 · Decisions as a service
 
 `POST /v1/decide` lets any caller use the gateway's Prism access directly: send `{state, questions}` and get typed, calibrated answers back with the cost.
 
@@ -120,7 +134,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 39 tests, no API key needed (mock upstream)
+npm test                      # 46 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -135,13 +149,17 @@ npm run replay -- --policy policies/routing.yaml
 | GET | `/v1/traces/:id` | one trace in full |
 | POST | `/v1/tools/check` | Prism-gated tool-call firewall: `{tool, arguments, context}` → `allow` \| `block` |
 | POST | `/v1/decide` | pass-through to Prism: `{state, questions}` → typed answers |
+| POST | `/v1/audio/transcribe` | base64 WAV → Saaras v4 transcript |
+| POST | `/v1/audio/speak` | text → Bulbul v4 Flash speech |
+| POST | `/v1/audio/chat` | audio → transcript → triage → answer → speech |
+| GET | `/metrics` | Prometheus text: request counts by status, cost, latency quantiles, route runs, cache hit and escalation rates |
 | POST | `/v1/feedback` | `{"traceId","verdict":"good"\|"bad"}` — appended to `data/feedback.jsonl` |
 | GET | `/v1/stats` | aggregate metrics + ledger verification |
 | GET | `/v1/ledger/verify` | re-hash the audit chain |
 | GET | `/dashboard` | live dashboard (HTML, no external assets) |
 | GET | `/health` | liveness and upstream mode |
 
-Set `GATEWAY_API_KEY` in the environment to require `Authorization: Bearer <key>` on every `/v1/*` route (`/health` and `/dashboard` stay open).
+Set `GATEWAY_API_KEY` in the environment to require `Authorization: Bearer <key>` on every `/v1/*` route (`/health` and `/dashboard` stay open). `RATE_LIMIT_RPM` adds a per-caller sliding window on `/v1/*`, returning 429 with `Retry-After`.
 
 Responses carry `gateway` metadata and headers:
 
@@ -252,7 +270,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              39 node:test tests
+test/              46 node:test tests
 ```
 
 ## License

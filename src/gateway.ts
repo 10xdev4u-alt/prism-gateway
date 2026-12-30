@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pipeline } from "./pipeline.ts";
 import type { Policy } from "./policy.ts";
+import { RateLimiter } from "./ratelimit.ts";
 import { checkToolCall } from "./toolgate.ts";
 import type { Sarvam } from "./sarvam.ts";
 import type { TraceStore } from "./trace.ts";
@@ -20,6 +21,8 @@ export interface GatewayOptions {
   webDir?: string;
   /** When set, /v1/* requires `Authorization: Bearer <apiKey>`. */
   apiKey?: string;
+  /** Requests per minute per caller; 0 (default) disables limiting. */
+  rateLimitRpm?: number;
 }
 
 class HttpError extends Error {
@@ -122,11 +125,26 @@ export function createGatewayServer(opts: GatewayOptions): Server {
   const { pipeline, store, client } = opts;
   const webDir = opts.webDir ?? fileURLToPath(new URL("../web", import.meta.url));
   const feedbackFile = join(opts.dataDir, "feedback.jsonl");
+  const limiter = new RateLimiter(opts.rateLimitRpm ?? 0);
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", "http://gateway.local");
     const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (path.startsWith("/v1/")) {
+      const caller = typeof req.headers.authorization === "string" ? req.headers.authorization : (req.socket.remoteAddress ?? "anonymous");
+      const verdict = limiter.check(caller);
+      if (!verdict.allowed) {
+        sendJson(
+          res,
+          429,
+          { error: { message: "Rate limit exceeded", type: "rate_limit_error" } },
+          { "retry-after": String(verdict.retryAfterSeconds ?? 1) },
+        );
+        return;
+      }
+    }
 
     if (opts.apiKey && path.startsWith("/v1/")) {
       const auth = req.headers.authorization ?? "";
@@ -183,6 +201,39 @@ export function createGatewayServer(opts: GatewayOptions): Server {
       return;
     }
 
+    if (method === "GET" && path === "/metrics") {
+      const st = store.stats();
+      const lines: string[] = [];
+      const metric = (name: string, help: string, type: string, samples: string[]): void => {
+        lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, ...samples);
+      };
+      metric("prism_gateway_requests_total", "Requests handled, by status.", "counter", [
+        `prism_gateway_requests_total{status="ok"} ${st.ok}`,
+        `prism_gateway_requests_total{status="cached"} ${st.cached}`,
+        `prism_gateway_requests_total{status="blocked"} ${st.blocked}`,
+        `prism_gateway_requests_total{status="error"} ${st.errors}`,
+      ]);
+      metric("prism_gateway_cost_inr", "Total estimated cost in INR.", "counter", [
+        `prism_gateway_cost_inr ${st.costTotalInr.toFixed(6)}`,
+      ]);
+      metric("prism_gateway_latency_ms", "End-to-end latency in milliseconds.", "gauge", [
+        `prism_gateway_latency_ms{quantile="0.5"} ${st.p50LatencyMs}`,
+        `prism_gateway_latency_ms{quantile="0.95"} ${st.p95LatencyMs}`,
+      ]);
+      metric("prism_gateway_cache_hit_rate", "Fraction of requests served from cache.", "gauge", [
+        `prism_gateway_cache_hit_rate ${st.cacheHitRate.toFixed(4)}`,
+      ]);
+      metric("prism_gateway_escalation_rate", "Fraction of requests that escalated a rung.", "gauge", [
+        `prism_gateway_escalation_rate ${st.escalationRate.toFixed(4)}`,
+      ]);
+      metric("prism_gateway_route_runs", "Requests answered by each model.", "counter", [
+        ...Object.entries(st.routes).map(([m, n]) => `prism_gateway_route_runs{model="${m}"} ${n}`),
+      ]);
+      res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+      res.end(lines.join("\n") + "\n");
+      return;
+    }
+
     if (method === "GET" && path === "/v1/stats") {
       sendJson(res, 200, { ...store.stats(), ledger: store.verifyLedger(), upstream: opts.mockUpstream ? "mock" : "sarvam" });
       return;
@@ -232,6 +283,92 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         context: body.context,
       });
       sendJson(res, 200, result, { "x-gateway-tool-action": result.action });
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/audio/transcribe") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { audio?: string; language_code?: string; languageCode?: string };
+      if (typeof body.audio !== "string" || body.audio.length === 0) {
+        throw new HttpError(400, 'audio/transcribe needs {"audio": "<base64 wav>"}');
+      }
+      const tr = await client.transcribe(Buffer.from(body.audio, "base64"), {
+        languageCode: body.language_code ?? body.languageCode,
+      });
+      sendJson(res, 200, {
+        transcript: tr.transcript,
+        language_code: tr.languageCode ?? null,
+        language_probability: tr.languageProbability ?? null,
+      });
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/audio/speak") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { text?: string; language_code?: string; speaker?: string };
+      if (typeof body.text !== "string" || body.text.length === 0 || typeof body.language_code !== "string") {
+        throw new HttpError(400, 'audio/speak needs {"text": "...", "language_code": "hi-IN"}');
+      }
+      const spoken = await client.speak(body.text, { languageCode: body.language_code, speaker: body.speaker });
+      sendJson(res, 200, { audio: spoken.audioBase64, audio_codec: spoken.codec });
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/audio/chat") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as {
+        audio?: string;
+        language?: string;
+        speaker?: string;
+      };
+      if (typeof body.audio !== "string" || body.audio.length === 0) {
+        throw new HttpError(400, 'audio/chat needs {"audio": "<base64 wav>"} and optionally "language": "hi-IN"');
+      }
+      const tr = await client.transcribe(Buffer.from(body.audio, "base64"));
+      if (!tr.transcript.trim()) throw new HttpError(422, "Could not transcribe the audio");
+      const completion = await pipeline.complete({
+        messages: [{ role: "user", content: tr.transcript }],
+        ...(body.language ? { language: body.language } : {}),
+      });
+      const trace = completion.trace;
+      if (trace.status === "blocked") {
+        sendJson(res, 200, {
+          transcript: tr.transcript,
+          language_code: tr.languageCode ?? null,
+          answer: completion.content,
+          audio: null,
+          blocked: true,
+          gateway: { trace_id: trace.id, blocked: true },
+        });
+        return;
+      }
+      const languageCode = body.language ?? tr.languageCode ?? "en-IN";
+      let audioBase64: string | null = null;
+      let audioCodec: string | null = null;
+      try {
+        const spoken = await client.speak(completion.content, { languageCode, speaker: body.speaker });
+        audioBase64 = spoken.audioBase64;
+        audioCodec = spoken.codec;
+      } catch {
+        // TTS failure still returns the text answer
+      }
+      sendJson(
+        res,
+        200,
+        {
+          transcript: tr.transcript,
+          language_code: tr.languageCode ?? null,
+          answer: completion.content,
+          audio: audioBase64,
+          audio_codec: audioCodec,
+          gateway: {
+            trace_id: trace.id,
+            model: completion.model,
+            ladder: trace.plan?.ladder ?? null,
+            cost_inr: Number(trace.costInr.toFixed(6)),
+            quality: trace.quality ?? null,
+            blocked: false,
+          },
+        },
+        { "x-gateway-trace": trace.id },
+      );
       return;
     }
 
