@@ -145,7 +145,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 50 tests, no API key needed (mock upstream)
+npm test                      # 51 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -193,6 +193,24 @@ x-gateway-cost-inr: 0.0004
 x-gateway-cache: false
 x-gateway-grounding: 0.912   # only when a grounding check ran
 ```
+
+## Use it from a coding agent (MCP)
+
+`src/mcp.ts` is a zero-dependency MCP server over stdio. Add it to Claude Code, Cursor or another MCP client:
+
+```json
+{
+  "mcpServers": {
+    "prism-gateway": {
+      "command": "node",
+      "args": ["/absolute/path/to/prism-gateway/src/mcp.ts"],
+      "env": { "GATEWAY_URL": "http://127.0.0.1:8787" }
+    }
+  }
+}
+```
+
+Tools: `gateway_chat`, `gateway_decide`, `gateway_check_tool`, `gateway_compare`, `gateway_stats`. Start the gateway first; the MCP server is a thin client over its HTTP surface.
 
 ## Policies are code
 
@@ -285,7 +303,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              50 node:test tests
+test/              51 node:test tests
 ```
 
 ## License
