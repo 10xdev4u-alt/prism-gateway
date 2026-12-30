@@ -101,6 +101,11 @@
       </section>
 
       <section class="panel">
+        <h2>Calibration from feedback</h2>
+        <div id="calibration" class="muted">No feedback yet.</div>
+      </section>
+
+      <section class="panel">
         <h2>Recent requests</h2>
         <div style="overflow-x: auto">
           <table>
@@ -193,6 +198,8 @@
           ["Model", t.model ?? "—"],
           ["Quality (P ≥ 3)", t.quality === undefined ? "—" : t.quality.toFixed(3)],
           ["Quality score", t.qualityScore === undefined ? "—" : String(t.qualityScore)],
+          ["Grounding", t.grounding === undefined ? "—" : t.grounding.toFixed(3)],
+          ["Translated to", t.translatedTo ?? "—"],
           ["Cache", t.cache ? (t.cache.hit ? `hit (${t.cache.kind}, sim ${t.cache.similarity?.toFixed(3)}, valid ${t.cache.valid?.toFixed(3)})` : `miss${t.cache.valid !== undefined ? ` (valid ${t.cache.valid.toFixed(3)})` : ""}`) : "off"],
           ["Cost", fmtInr(t.costInr)],
           ["Usage", t.usage ? `${t.usage.input} in · ${t.usage.output} out` : "—"],
@@ -216,13 +223,33 @@
         return `<div class="dec"><span>${esc(name)}</span><span class="dbar"><i style="width:${(Math.max(0, Math.min(1, p)) * 100).toFixed(1)}%"></i></span><span class="p">${esc(label)} ${(p * 100).toFixed(0)}%</span></div>`;
       }
 
+      function renderCalibration(c) {
+        if (!c || !c.n) {
+          $("calibration").innerHTML = '<div class="muted">No feedback yet. POST /v1/feedback with a trace id to see calibration.</div>';
+          return;
+        }
+        const rows = c.buckets.map((b) =>
+          `<tr><td class="mono">${b.lo.toFixed(1)} – ${b.hi.toFixed(1)}</td><td class="num">${b.n}</td><td class="num">${b.predicted === null ? "—" : (b.predicted * 100).toFixed(0) + "%"}</td><td class="num">${b.observed === null ? "—" : (b.observed * 100).toFixed(0) + "%"}</td></tr>`
+        ).join("");
+        $("calibration").innerHTML = `
+          <div class="cards" style="margin-bottom:10px">
+            ${card("Feedback rows", c.n, `${c.good} good · ${c.bad} bad`)}
+            ${card("Brier score", c.brier === null ? "—" : c.brier.toFixed(3), "lower is better; 0.25 = coin flip")}
+            ${card("Mean quality on good", c.meanQualityGood === null ? "—" : c.meanQualityGood.toFixed(2), "predicted")}
+            ${card("Mean quality on bad", c.meanQualityBad === null ? "—" : c.meanQualityBad.toFixed(2), "predicted")}
+          </div>
+          <table><thead><tr><th>Predicted quality bucket</th><th class="num">n</th><th class="num">Predicted</th><th class="num">Observed good</th></tr></thead><tbody>${rows}</tbody></table>`;
+      }
+
       async function refresh() {
         try {
-          const [stats, tr] = await Promise.all([
+          const [stats, tr, cal] = await Promise.all([
             fetch("/v1/stats").then((r) => r.json()),
             fetch("/v1/traces?limit=50").then((r) => r.json()),
+            fetch("/v1/calibration").then((r) => r.json()).catch(() => null),
           ]);
           renderStats(stats);
+          renderCalibration(cal);
           renderTraces(tr.traces ?? []);
           if (selected) openTrace(selected);
           $("updated").textContent = "updated " + new Date().toLocaleTimeString();
