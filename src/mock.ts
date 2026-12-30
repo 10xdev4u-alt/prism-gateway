@@ -222,7 +222,7 @@ export class MockSarvam implements Sarvam {
   async chat(
     messages: ChatMessage[],
     model: string,
-    opts: { temperature?: number; maxTokens?: number } = {},
+    opts: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> } = {},
   ): Promise<ChatResult> {
     const started = Date.now();
     const question = firstUserText(messages);
@@ -244,7 +244,7 @@ export class MockSarvam implements Sarvam {
   async *chatStream(
     messages: ChatMessage[],
     model: string,
-    opts: { temperature?: number; maxTokens?: number } = {},
+    opts: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> } = {},
   ): AsyncIterable<{ delta: string; usage?: ChatUsage }> {
     const full = await this.chat(messages, model, opts);
     const words = full.content.split(/(\s+)/);

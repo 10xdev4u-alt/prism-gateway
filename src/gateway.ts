@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pipeline } from "./pipeline.ts";
 import { computeCalibration } from "./calibration.ts";
+import { judgeAnswer } from "./cascade.ts";
+import { costOf, estimateTokens } from "./cost.ts";
 import type { Policy } from "./policy.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { checkToolCall } from "./toolgate.ts";
@@ -416,6 +418,68 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         },
         { "x-gateway-trace": trace.id },
       );
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/compare") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { prompt?: string; models?: string[]; judge?: boolean };
+      if (typeof body.prompt !== "string" || body.prompt.trim() === "") {
+        throw new HttpError(400, 'compare needs {"prompt": "...", "models": ["sarvam-105b", ...]}');
+      }
+      const catalog = await client.catalog().catch(() => []);
+      const models =
+        Array.isArray(body.models) && body.models.length > 0
+          ? body.models.filter((m) => typeof m === "string").slice(0, 6)
+          : (opts.policy.ladders.base ?? []).slice(0, 3);
+      const prompt = body.prompt;
+      const judged = body.judge !== false;
+
+      const results = await Promise.all(
+        models.map(async (model) => {
+          const started = Date.now();
+          const res = await client.chat([{ role: "user", content: prompt }], model, {
+            temperature: opts.policy.defaults.temperature,
+            maxTokens: opts.policy.defaults.maxTokens,
+          });
+          const modelCost = costOf(catalog, model, {
+            input: res.usage.input,
+            cachedInput: res.usage.cachedInput,
+            output: res.usage.output,
+          });
+          let judge: { pass: number; score: number; costInr: number } | null = null;
+          if (judged) {
+            try {
+              judge = await judgeAnswer(client, prompt, res.content, model, opts.policy);
+            } catch {
+              judge = null;
+            }
+          }
+          return {
+            model,
+            content: res.content,
+            quality: judge?.pass ?? null,
+            quality_score: judge?.score ?? null,
+            cost_inr: Number((modelCost + (judge?.costInr ?? 0)).toFixed(6)),
+            latency_ms: Date.now() - started,
+            usage: res.usage,
+          };
+        }),
+      );
+
+      let best: string | null = null;
+      let bestQuality = -1;
+      for (const r of results) {
+        if (r.quality !== null && r.quality > bestQuality) {
+          bestQuality = r.quality;
+          best = r.model;
+        }
+      }
+      sendJson(res, 200, {
+        prompt,
+        results,
+        best,
+        total_cost_inr: Number(results.reduce((s, r) => s + r.cost_inr, 0).toFixed(6)),
+      });
       return;
     }
 

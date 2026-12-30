@@ -171,3 +171,28 @@ test("cache entries persist to disk and reload", async () => {
   c2.setPersistPath(file);
   assert.equal(c2.exact("what is the capital of india?")?.entry.content, "New Delhi");
 });
+
+test("POST /v1/compare shoots a prompt at several models and judges each", async () => {
+  const res = await post("/v1/compare", {
+    prompt: "What is the capital of India?",
+    models: ["sarvam-105b", "glm5.3-flash"],
+  });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as {
+    results: Array<{ model: string; quality: number | null; cost_inr: number }>;
+    best: string | null;
+    total_cost_inr: number;
+  };
+  assert.equal(json.results.length, 2);
+  for (const r of json.results) {
+    assert.ok(typeof r.quality === "number");
+    assert.ok(r.cost_inr >= 0);
+  }
+  assert.ok(json.best === "glm5.3-flash" || json.best === "sarvam-105b");
+  assert.ok(json.total_cost_inr >= 0);
+});
+
+test("compare validates its prompt", async () => {
+  const res = await post("/v1/compare", { models: ["sarvam-105b"] });
+  assert.equal(res.status, 400);
+});

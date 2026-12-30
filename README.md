@@ -104,9 +104,20 @@ curl -s localhost:8787/v1/audio/chat -H 'content-type: application/json' \
   -d '{"audio": "<base64 wav>", "language": "hi-IN"}'
 ```
 
-### 11 · Decisions as a service
+### 11 · Model shootout
+
+`POST /v1/compare` runs one prompt against a list of models, judges every answer with the same Prism score question, and returns content, quality, cost and latency per model plus the best pick. Handy for tuning a ladder without editing the policy file.
+
+```bash
+curl -s localhost:8787/v1/compare -H 'content-type: application/json' \
+  -d '{"prompt":"Explain TCP slow start in two lines.","models":["sarvam-105b","glm5.3-flash","deepseekv4.1-flash-1214"]}'
+```
+
+### 12 · Decisions as a service
 
 `POST /v1/decide` lets any caller use the gateway's Prism access directly: send `{state, questions}` and get typed, calibrated answers back with the cost.
+
+OpenAI fields like `tools`, `tool_choice` and `response_format` are forwarded verbatim to the upstream model, so tool-calling clients work through the gateway unchanged.
 
 ---
 
@@ -134,7 +145,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 48 tests, no API key needed (mock upstream)
+npm test                      # 50 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -149,6 +160,7 @@ npm run replay -- --policy policies/routing.yaml
 | GET | `/v1/traces/:id` | one trace in full |
 | POST | `/v1/tools/check` | Prism-gated tool-call firewall: `{tool, arguments, context}` → `allow` \| `block` |
 | POST | `/v1/decide` | pass-through to Prism: `{state, questions}` → typed answers |
+| POST | `/v1/compare` | shoot one prompt at several models, get each answer's Prism quality, cost and latency |
 | POST | `/v1/audio/transcribe` | base64 WAV → Saaras v4 transcript |
 | POST | `/v1/audio/speak` | text → Bulbul v4 Flash speech |
 | POST | `/v1/audio/chat` | audio → transcript → triage → answer → speech |
@@ -271,7 +283,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              48 node:test tests
+test/              50 node:test tests
 ```
 
 ## License

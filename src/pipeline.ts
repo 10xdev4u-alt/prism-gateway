@@ -132,6 +132,7 @@ export class Pipeline {
         maxTokens: req.max_tokens ?? policy.defaults.maxTokens,
         temperature: req.temperature ?? policy.defaults.temperature,
         requestText: lastUser,
+        extra: passthrough(req),
       });
 
       // ---- Grounded answers get a faithfulness check ----------------------
@@ -256,7 +257,7 @@ export class Pipeline {
         cachedInput: 0,
       };
       try {
-        for await (const part of client.chatStream(messages, model, { temperature, maxTokens })) {
+        for await (const part of client.chatStream(messages, model, { temperature, maxTokens, extra: passthrough(req) })) {
           if (part.usage) usage = part.usage;
           if (part.delta) {
             text += part.delta;
@@ -298,6 +299,15 @@ export class Pipeline {
 
     return { kind: "stream", model, trace, chunks: chunks() };
   }
+}
+
+/** Extra OpenAI fields forwarded verbatim to the upstream model. */
+export function passthrough(req: ChatRequest): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  if (req.tools !== undefined) extra.tools = req.tools;
+  if (req.tool_choice !== undefined) extra.tool_choice = req.tool_choice;
+  if (req.response_format !== undefined) extra.response_format = req.response_format;
+  return extra;
 }
 
 export type { Attempt, PrismAnswer };

@@ -45,6 +45,8 @@ export interface CascadeInput {
   maxTokens?: number;
   temperature?: number;
   requestText: string;
+  /** Forwarded to the model call (tools, response_format, ...). */
+  extra?: Record<string, unknown>;
 }
 
 export interface JudgeResult {
@@ -100,6 +102,7 @@ export async function runCascade(input: CascadeInput): Promise<CascadeResult> {
       res = await client.chat(messages, model, {
         temperature: input.temperature,
         maxTokens: input.maxTokens,
+        ...(input.extra && Object.keys(input.extra).length > 0 ? { extra: input.extra } : {}),
       });
     } catch (e) {
       attempts.push({

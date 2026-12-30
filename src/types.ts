@@ -83,6 +83,10 @@ export interface ChatRequest {
   metadata?: Record<string, string>;
   /** BCP-47 target language (e.g. "hi-IN"). When set, the answer is translated by Mayura. */
   language?: string;
+  /** Forwarded verbatim to the upstream chat request (tools, tool_choice, response_format, ...). */
+  tools?: unknown[];
+  tool_choice?: unknown;
+  response_format?: unknown;
 }
 
 export interface RequestDial {

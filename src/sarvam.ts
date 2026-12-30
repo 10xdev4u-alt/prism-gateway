@@ -13,12 +13,12 @@ export interface Sarvam {
   chat(
     messages: ChatMessage[],
     model: string,
-    opts?: { temperature?: number; maxTokens?: number },
+    opts?: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> },
   ): Promise<ChatResult>;
   chatStream(
     messages: ChatMessage[],
     model: string,
-    opts?: { temperature?: number; maxTokens?: number },
+    opts?: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> },
   ): AsyncIterable<{ delta: string; usage?: ChatUsage }>;
   embed(texts: string[]): Promise<number[][]>;
   translate(input: string, targetLanguageCode: string, sourceLanguageCode?: string): Promise<{ text: string; sourceLanguage?: string }>;
@@ -125,10 +125,10 @@ export class SarvamClient implements Sarvam {
   async chat(
     messages: ChatMessage[],
     model: string,
-    opts: { temperature?: number; maxTokens?: number } = {},
+    opts: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> } = {},
   ): Promise<ChatResult> {
     const started = Date.now();
-    const body: Record<string, unknown> = { model, messages };
+    const body: Record<string, unknown> = { ...(opts.extra ?? {}), model, messages };
     if (opts.temperature !== undefined) body.temperature = opts.temperature;
     if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
 
@@ -163,9 +163,9 @@ export class SarvamClient implements Sarvam {
   async *chatStream(
     messages: ChatMessage[],
     model: string,
-    opts: { temperature?: number; maxTokens?: number } = {},
+    opts: { temperature?: number; maxTokens?: number; extra?: Record<string, unknown> } = {},
   ): AsyncIterable<{ delta: string; usage?: ChatUsage }> {
-    const body: Record<string, unknown> = { model, messages, stream: true };
+    const body: Record<string, unknown> = { ...(opts.extra ?? {}), model, messages, stream: true };
     if (opts.temperature !== undefined) body.temperature = opts.temperature;
     if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
     const res = await this.fetchImpl(`${this.baseUrl}/v2/chat/completions`, {
