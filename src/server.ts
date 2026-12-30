@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { SemanticCache } from "./cache.ts";
 import { createGatewayServer } from "./gateway.ts";
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
   }
 
   const cache = new SemanticCache(policy.cache, (texts) => client.embed(texts));
+  cache.setPersistPath(join(config.dataDir, "cache.json"));
   const store = new TraceStore(config.dataDir);
   const pipeline = new Pipeline({ client, policy, cache, store, catalog });
   const server = createGatewayServer({

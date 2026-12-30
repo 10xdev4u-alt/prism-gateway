@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pipeline } from "./pipeline.ts";
+import { computeCalibration } from "./calibration.ts";
 import type { Policy } from "./policy.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { checkToolCall } from "./toolgate.ts";
@@ -277,6 +278,11 @@ export function createGatewayServer(opts: GatewayOptions): Server {
 
     if (method === "GET" && path === "/v1/stats") {
       sendJson(res, 200, { ...store.stats(), ledger: store.verifyLedger(), upstream: opts.mockUpstream ? "mock" : "sarvam" });
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/calibration") {
+      sendJson(res, 200, computeCalibration(store, feedbackFile));
       return;
     }
 

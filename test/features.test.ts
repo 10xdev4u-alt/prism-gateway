@@ -136,3 +136,38 @@ test("optional bearer auth protects /v1/*", async () => {
     await close(secured.server);
   }
 });
+
+test("feedback turns into a calibration report", async () => {
+  const res = await post("/v1/chat/completions", {
+    messages: [{ role: "user", content: "What is the capital of India?" }],
+  });
+  const json = (await res.json()) as { gateway: { trace_id: string } };
+  await post("/v1/feedback", { traceId: json.gateway.trace_id, verdict: "good" });
+  const cal = (await (await fetch(`${base}/v1/calibration`)).json()) as {
+    n: number;
+    good: number;
+    brier: number | null;
+    buckets: Array<{ n: number }>;
+  };
+  assert.ok(cal.n >= 1);
+  assert.ok(cal.good >= 1);
+  assert.ok(typeof cal.brier === "number" && cal.brier >= 0 && cal.brier <= 1);
+  assert.equal(cal.buckets.length, 5);
+});
+
+test("cache entries persist to disk and reload", async () => {
+  const { SemanticCache } = await import("../src/cache.ts");
+  const { existsSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const file = join(gw.dir, "cache-test.json");
+  const cfg = { enabled: true, similarityThreshold: 0.9, validityThreshold: 0.6, ttlSeconds: 60, maxEntries: 10 };
+  const c1 = new SemanticCache(cfg, async (t) => t.map(() => [1, 0]));
+  c1.setPersistPath(file);
+  await c1.put("what is the capital of india?", "New Delhi", "sarvam-105b");
+  assert.equal(existsSync(file), true);
+  const saved = JSON.parse(readFileSync(file, "utf8")) as unknown[];
+  assert.equal(saved.length, 1);
+  const c2 = new SemanticCache(cfg, async (t) => t.map(() => [1, 0]));
+  c2.setPersistPath(file);
+  assert.equal(c2.exact("what is the capital of india?")?.entry.content, "New Delhi");
+});

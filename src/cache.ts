@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cosine } from "./mock.ts";
 import type { CachePolicy } from "./policy.ts";
 
@@ -38,10 +39,34 @@ export class SemanticCache {
   private entries = new Map<string, CacheEntry>();
   private readonly cfg: CachePolicy;
   private readonly embedFn: EmbedFn | undefined;
+  private persistPath: string | undefined;
 
   constructor(cfg: CachePolicy, embedFn?: EmbedFn) {
     this.cfg = cfg;
     this.embedFn = embedFn;
+  }
+
+  /** Persist cache entries to disk after every put and reload them on boot. */
+  setPersistPath(path: string): void {
+    this.persistPath = path;
+    if (existsSync(path)) {
+      try {
+        const raw = JSON.parse(readFileSync(path, "utf8")) as CacheEntry[];
+        for (const e of raw) this.entries.set(e.key, e);
+        this.prune(Date.now());
+      } catch {
+        // a corrupt cache file is just an empty cache
+      }
+    }
+  }
+
+  private persist(): void {
+    if (!this.persistPath) return;
+    try {
+      writeFileSync(this.persistPath, JSON.stringify([...this.entries.values()]));
+    } catch {
+      // persistence is best-effort
+    }
   }
 
   get size(): number {
@@ -115,5 +140,6 @@ export class SemanticCache {
     }
     this.entries.set(key, { key, text, embedding, content, model, createdAt: Date.now(), hits: 0 });
     this.prune(Date.now());
+    this.persist();
   }
 }
