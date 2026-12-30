@@ -20,3 +20,6 @@ EXPOSE 8787
 VOLUME ["/data"]
 
 CMD ["node", "src/server.ts"]
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
+  CMD wget -qO- http://127.0.0.1:8787/health > /dev/null || exit 1
