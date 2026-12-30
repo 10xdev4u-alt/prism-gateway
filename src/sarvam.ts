@@ -15,6 +15,11 @@ export interface Sarvam {
     model: string,
     opts?: { temperature?: number; maxTokens?: number },
   ): Promise<ChatResult>;
+  chatStream(
+    messages: ChatMessage[],
+    model: string,
+    opts?: { temperature?: number; maxTokens?: number },
+  ): AsyncIterable<{ delta: string; usage?: ChatUsage }>;
   embed(texts: string[]): Promise<number[][]>;
   translate(input: string, targetLanguageCode: string, sourceLanguageCode?: string): Promise<{ text: string; sourceLanguage?: string }>;
   transcribe(
@@ -153,6 +158,53 @@ export class SarvamClient implements Sarvam {
       finishReason: json.choices?.[0]?.finish_reason,
       latencyMs: Date.now() - started,
     };
+  }
+
+  async *chatStream(
+    messages: ChatMessage[],
+    model: string,
+    opts: { temperature?: number; maxTokens?: number } = {},
+  ): AsyncIterable<{ delta: string; usage?: ChatUsage }> {
+    const body: Record<string, unknown> = { model, messages, stream: true };
+    if (opts.temperature !== undefined) body.temperature = opts.temperature;
+    if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
+    const res = await this.fetchImpl(`${this.baseUrl}/v2/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "api-subscription-key": this.apiKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok || !res.body) throw new SarvamError(res.status, await res.text());
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") return;
+        try {
+          const json = JSON.parse(payload) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+            usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
+          };
+          const delta = json.choices?.[0]?.delta?.content ?? "";
+          const u = json.usage;
+          const usage = u
+            ? { input: u.input_tokens ?? u.prompt_tokens ?? 0, output: u.output_tokens ?? u.completion_tokens ?? 0, cachedInput: 0 }
+            : undefined;
+          if (delta || usage) yield usage ? { delta, usage } : { delta };
+        } catch {
+          // ignore keepalives and non-JSON frames
+        }
+      }
+    }
   }
 
   async embed(texts: string[]): Promise<number[][]> {

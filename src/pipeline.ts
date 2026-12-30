@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { costOf, estimateTokens } from "./cost.ts";
 import { performance } from "node:perf_hooks";
 import { normalizePrompt, type SemanticCache } from "./cache.ts";
 import { runCascade, type Attempt } from "./cascade.ts";
@@ -195,6 +196,107 @@ export class Pipeline {
       store.save(trace);
       throw e;
     }
+  }
+
+  /**
+   * True streaming path: triage and plan as usual, then stream the first rung
+   * of the ladder straight to the client. No cascade or judge on this path, so
+   * tokens arrive as the model produces them.
+   */
+  async streamChat(
+    req: ChatRequest,
+    _dial: RequestDial = {},
+  ): Promise<
+    | { kind: "blocked"; content: string; trace: Trace }
+    | { kind: "stream"; model: string; trace: Trace; chunks: AsyncIterable<string> }
+  > {
+    const { client, policy, store, catalog } = this.deps;
+    const started = performance.now();
+    const id = `gw-${randomUUID().slice(0, 8)}`;
+    const messages = req.messages;
+    const trace: Trace = {
+      id,
+      createdAt: new Date().toISOString(),
+      status: "error",
+      latencyMs: 0,
+      costInr: 0,
+      request: { preview: previewOf(messages), messages: messages.length },
+    };
+
+    const state = triageState(messages);
+    const tr = await triage(client, state, policy);
+    const summary = summarizeTriage(tr.answers);
+    const triageTokens = tr.inputTokens || Math.ceil(state.length / 3.5);
+    const diarCostInr = (triageTokens * PRISM_INR_PER_M) / 1_000_000;
+    const plan = planFor(policy, tr.answers);
+    trace.triage = { summary, answers: tr.answers, passes: tr.passes, uncertain: tr.uncertain };
+    trace.plan = { ladder: plan.ladder, models: plan.models, blocked: plan.blocked };
+    if (plan.reason) trace.plan.reason = plan.reason;
+
+    if (plan.blocked) {
+      trace.status = "blocked";
+      trace.model = "gateway-guard";
+      trace.costInr = diarCostInr;
+      trace.diarCostInr = diarCostInr;
+      trace.latencyMs = Math.round(performance.now() - started);
+      store.save(trace);
+      return { kind: "blocked", content: this.refusal(summary.injection), trace };
+    }
+
+    const model = plan.models[0] as string;
+    const startedModel = performance.now();
+    const temperature = req.temperature ?? policy.defaults.temperature;
+    const maxTokens = req.max_tokens ?? policy.defaults.maxTokens;
+
+    async function* chunks(): AsyncIterable<string> {
+      let text = "";
+      let usage = {
+        input: estimateTokens(messages.map((m) => m.content).join("\n")),
+        output: 0,
+        cachedInput: 0,
+      };
+      try {
+        for await (const part of client.chatStream(messages, model, { temperature, maxTokens })) {
+          if (part.usage) usage = part.usage;
+          if (part.delta) {
+            text += part.delta;
+            yield part.delta;
+          }
+        }
+        if (usage.output === 0) usage.output = estimateTokens(text);
+        const modelCost = costOf(catalog, model, {
+          input: usage.input,
+          cachedInput: usage.cachedInput,
+          output: usage.output,
+        });
+        trace.status = "ok";
+        trace.model = model;
+        trace.usage = usage;
+        trace.attempts = [
+          {
+            model,
+            inputTokens: usage.input,
+            outputTokens: usage.output,
+            cachedInputTokens: usage.cachedInput,
+            costInr: modelCost,
+            latencyMs: Math.round(performance.now() - startedModel),
+            accepted: true,
+          },
+        ];
+        trace.costInr = diarCostInr + modelCost;
+        trace.diarCostInr = diarCostInr;
+        trace.latencyMs = Math.round(performance.now() - started);
+        store.save(trace);
+      } catch (e) {
+        trace.status = "error";
+        trace.error = e instanceof Error ? e.message : String(e);
+        trace.latencyMs = Math.round(performance.now() - started);
+        store.save(trace);
+        throw e;
+      }
+    }
+
+    return { kind: "stream", model, trace, chunks: chunks() };
   }
 }
 

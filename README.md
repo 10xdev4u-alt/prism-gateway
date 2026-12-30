@@ -143,7 +143,7 @@ npm run replay -- --policy policies/routing.yaml
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/chat/completions` | OpenAI-compatible chat completions (`stream: true` supported) |
+| POST | `/v1/chat/completions` | OpenAI-compatible chat completions (`stream: true` streams from the first rung; non-streaming runs the judged cascade) |
 | GET | `/v1/models` | live Sarvam catalogue with prices |
 | GET | `/v1/traces` | most recent traces (`?limit=50`) |
 | GET | `/v1/traces/:id` | one trace in full |
@@ -242,7 +242,7 @@ Reading it honestly: the gateway raised judged quality from ~0.78 to 0.94 and pa
 
 ## Limitations
 
-- **Streaming is buffered.** `stream: true` returns OpenAI-shaped SSE chunks, but the text is produced by the non-streaming cascade first and sent once the model accepts. True token streaming needs a single-route path and is out of scope here.
+- **Streaming skips the cascade.** `stream: true` streams token by token from the first rung of the ladder after triage, but it does not run the Prism judge or escalation on that path (that would buffer the answer first). Use non-streaming when you want the quality floor.
 - **The injection question is a classifier, not a sandbox.** It catches the common shapes; it is not a guarantee.
 - **Cascade adds latency** on hard prompts (two model calls plus a judge). The eval reports p50 latency so the trade is visible.
 - **`needs_source` is recorded but not enforced**; the grounded ladder only routes.

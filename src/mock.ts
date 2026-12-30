@@ -4,6 +4,7 @@ import type { Sarvam } from "./sarvam.ts";
 import type {
   ChatMessage,
   ChatResult,
+  ChatUsage,
   ModelInfo,
   PrismAnswer,
   PrismQuestion,
@@ -238,6 +239,25 @@ export class MockSarvam implements Sarvam {
       finishReason: "stop",
       latencyMs: Date.now() - started + this.latencyMs,
     };
+  }
+
+  async *chatStream(
+    messages: ChatMessage[],
+    model: string,
+    opts: { temperature?: number; maxTokens?: number } = {},
+  ): AsyncIterable<{ delta: string; usage?: ChatUsage }> {
+    const full = await this.chat(messages, model, opts);
+    const words = full.content.split(/(\s+)/);
+    let buffer = "";
+    for (const w of words) {
+      buffer += w;
+      if (buffer.length >= 24) {
+        yield { delta: buffer };
+        buffer = "";
+      }
+    }
+    if (buffer) yield { delta: buffer };
+    yield { delta: "", usage: full.usage };
   }
 
   async embed(texts: string[]): Promise<number[][]> {

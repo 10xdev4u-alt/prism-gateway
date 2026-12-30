@@ -121,6 +121,47 @@ function sseChunks(res: ServerResponse, completion: { id: string; content: strin
   res.end();
 }
 
+function sseStream(
+  res: ServerResponse,
+  opts: { id: string; model: string; chunks: AsyncIterable<string>; traceId: string },
+): void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "access-control-allow-origin": "*",
+    "x-gateway-trace": opts.traceId,
+    "x-gateway-model": opts.model,
+  });
+  const created = Math.floor(Date.now() / 1000);
+  const send = (delta: Record<string, string>, finish: string | null = null): void => {
+    res.write(
+      `data: ${JSON.stringify({
+        id: opts.id,
+        object: "chat.completion.chunk",
+        created,
+        model: opts.model,
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`,
+    );
+  };
+  send({ role: "assistant", content: "" });
+  void (async () => {
+    try {
+      for await (const piece of opts.chunks) {
+        if (piece) send({ content: piece });
+      }
+      send({}, "stop");
+      res.write("data: [DONE]\n\n");
+      res.end();
+    } catch (e) {
+      res.write(`data: ${JSON.stringify({ error: { message: e instanceof Error ? e.message : String(e) } })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+  })();
+}
+
 export function createGatewayServer(opts: GatewayOptions): Server {
   const { pipeline, store, client } = opts;
   const webDir = opts.webDir ?? fileURLToPath(new URL("../web", import.meta.url));
@@ -403,6 +444,20 @@ export function createGatewayServer(opts: GatewayOptions): Server {
       const lang = (body.language ?? (typeof langHeader === "string" ? langHeader : undefined))?.trim();
       if (lang && /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(lang)) body.language = lang;
       const dial = parseDial(req.headers);
+      if (body.stream) {
+        const outcome = await pipeline.streamChat(body, dial);
+        if (outcome.kind === "blocked") {
+          sseChunks(res, { id: outcome.trace.id, content: outcome.content, model: "gateway-guard" });
+          return;
+        }
+        sseStream(res, {
+          id: outcome.trace.id,
+          model: outcome.model,
+          chunks: outcome.chunks,
+          traceId: outcome.trace.id,
+        });
+        return;
+      }
       const completion = await pipeline.complete(body, dial);
       const trace = completion.trace;
       const gateway = {
@@ -425,10 +480,6 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         "x-gateway-cache": String(gateway.cached),
       };
       if (trace.grounding !== undefined) headers["x-gateway-grounding"] = trace.grounding.toFixed(3);
-      if (body.stream) {
-        sseChunks(res, completion);
-        return;
-      }
       const usage = trace.usage ?? { input: 0, output: 0, cachedInput: 0 };
       sendJson(
         res,
