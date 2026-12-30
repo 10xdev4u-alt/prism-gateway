@@ -36,9 +36,11 @@ async function main(): Promise<void> {
     pipeline,
     store,
     client,
+    policy,
     dataDir: config.dataDir,
     mockUpstream: useMock,
     maxBodyBytes: config.maxBodyBytes,
+    apiKey: config.gatewayApiKey || undefined,
   });
 
   server.listen(config.port, config.host, () => {

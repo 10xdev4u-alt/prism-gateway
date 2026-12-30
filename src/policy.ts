@@ -29,6 +29,8 @@ export interface Policy {
   thresholds: {
     /** P(injection) at or above this blocks the request. */
     injection: number;
+    /** P(grounding) below this flags a grounded answer as unverified. */
+    grounding: number;
     /** Distance from a threshold treated as "uncertain" and re-asked. */
     band: number;
   };
@@ -67,6 +69,7 @@ export function validatePolicy(input: unknown): Policy {
     version: num(p.version, 1),
     thresholds: {
       injection: num(thresholds.injection, 0.5),
+      grounding: num(thresholds.grounding, 0.5),
       band: num(thresholds.band, 0.12),
     },
     ladders: {},

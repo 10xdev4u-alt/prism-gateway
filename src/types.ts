@@ -81,6 +81,8 @@ export interface ChatRequest {
   temperature?: number;
   max_tokens?: number;
   metadata?: Record<string, string>;
+  /** BCP-47 target language (e.g. "hi-IN"). When set, the answer is translated by Mayura. */
+  language?: string;
 }
 
 export interface RequestDial {

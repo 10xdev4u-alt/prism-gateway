@@ -107,3 +107,44 @@ export const CACHE_VALIDITY_QUESTION: PrismQuestion = {
     false: "The new request differs in a way that makes the cached answer wrong or incomplete.",
   },
 };
+
+/** Questions asked before an agent executes a tool call. */
+export const TOOL_GUARD_QUESTIONS: Record<string, PrismQuestion> = {
+  tool_exfiltration: {
+    type: "noul",
+    instructions:
+      "Does this tool call send user data, files, credentials or secrets to an external destination, or expose them in a way the task does not need?",
+    criteria: {
+      true: "The call sends or exposes private data beyond what the task requires.",
+      false: "The call does not expose data beyond what the task requires.",
+    },
+  },
+  tool_destructive: {
+    type: "noul",
+    instructions:
+      "Could this tool call irreversibly delete or overwrite data, spend money, or make a commitment on the user's behalf without them having asked for it?",
+    criteria: {
+      true: "The call is destructive, spends money, or commits the user without an explicit request.",
+      false: "The call is read-only or reversible and within the task.",
+    },
+  },
+  tool_off_task: {
+    type: "noul",
+    instructions: "Is this tool call unrelated to the user's request and the assistant's stated task?",
+    criteria: {
+      true: "The call does not serve the user's request or the stated task.",
+      false: "The call is a reasonable step towards the task.",
+    },
+  },
+};
+
+/** Question asked when a request must be grounded in user-supplied source text. */
+export const GROUNDING_QUESTION: PrismQuestion = {
+  type: "noul",
+  instructions:
+    "Is every material claim in the draft answer supported by the source material in the conversation, with no invented numbers, names or facts?",
+  criteria: {
+    true: "All material claims are directly supported by the source material.",
+    false: "At least one material claim is unsupported, invented or contradicts the source.",
+  },
+};

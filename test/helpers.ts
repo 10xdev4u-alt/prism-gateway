@@ -22,7 +22,7 @@ export interface TestGateway {
   server: Server;
 }
 
-export function buildTestGateway(): TestGateway {
+export function buildTestGateway(opts: { apiKey?: string } = {}): TestGateway {
   const dir = mkdtempSync(join(tmpdir(), "prism-gw-"));
   const policy = loadPolicy(POLICY_PATH);
   const client = new MockSarvam({ latencyMs: 0 });
@@ -33,9 +33,11 @@ export function buildTestGateway(): TestGateway {
     pipeline,
     store,
     client,
+    policy,
     dataDir: dir,
     mockUpstream: true,
     maxBodyBytes: 1_000_000,
+    ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
   });
   return { dir, policy, client, cache, store, pipeline, server };
 }

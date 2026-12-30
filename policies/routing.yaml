@@ -6,6 +6,7 @@ version: 1
 #         band, Stage 1 re-asks Prism once with a clarifying note.
 thresholds:
   injection: 0.5
+  grounding: 0.5
   band: 0.12
 
 # Ladders are ordered cheapest-first. The cascade escalates down each ladder

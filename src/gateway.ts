@@ -3,6 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pipeline } from "./pipeline.ts";
+import type { Policy } from "./policy.ts";
+import { checkToolCall } from "./toolgate.ts";
 import type { Sarvam } from "./sarvam.ts";
 import type { TraceStore } from "./trace.ts";
 import type { ChatMessage, ChatRequest, RequestDial } from "./types.ts";
@@ -11,10 +13,13 @@ export interface GatewayOptions {
   pipeline: Pipeline;
   store: TraceStore;
   client: Sarvam;
+  policy: Policy;
   dataDir: string;
   mockUpstream: boolean;
   maxBodyBytes: number;
   webDir?: string;
+  /** When set, /v1/* requires `Authorization: Bearer <apiKey>`. */
+  apiKey?: string;
 }
 
 class HttpError extends Error {
@@ -123,6 +128,14 @@ export function createGatewayServer(opts: GatewayOptions): Server {
     const url = new URL(req.url ?? "/", "http://gateway.local");
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
+    if (opts.apiKey && path.startsWith("/v1/")) {
+      const auth = req.headers.authorization ?? "";
+      if (auth !== `Bearer ${opts.apiKey}`) {
+        sendJson(res, 401, { error: { message: "Missing or invalid bearer token", type: "authentication_error" } });
+        return;
+      }
+    }
+
     if (method === "OPTIONS") {
       res.writeHead(204, {
         "access-control-allow-origin": "*",
@@ -208,11 +221,50 @@ export function createGatewayServer(opts: GatewayOptions): Server {
       return;
     }
 
+    if (method === "POST" && path === "/v1/tools/check") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { tool?: string; arguments?: unknown; context?: string };
+      if (!body.tool || typeof body.tool !== "string") {
+        throw new HttpError(400, 'tools/check needs {"tool": "name", "arguments": {...}, "context": "..."}');
+      }
+      const result = await checkToolCall(client, opts.policy, {
+        tool: body.tool,
+        arguments: body.arguments,
+        context: body.context,
+      });
+      sendJson(res, 200, result, { "x-gateway-tool-action": result.action });
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/decide") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as {
+        state?: string;
+        questions?: Record<string, { type?: string; instructions?: string; criteria?: unknown }>;
+      };
+      if (typeof body.state !== "string" || !body.questions || typeof body.questions !== "object") {
+        throw new HttpError(400, 'decide needs {"state": "...", "questions": {"id": {"type": "noul|choice|score"}}}');
+      }
+      for (const [id, q] of Object.entries(body.questions)) {
+        if (!q || !["noul", "choice", "score"].includes(q.type ?? "")) {
+          throw new HttpError(400, `question "${id}" needs type noul, choice or score`);
+        }
+      }
+      const res2 = await client.decide(body.state, body.questions as Parameters<Sarvam["decide"]>[1], opts.policy.cascade.judgeModel);
+      const tokens = res2.usage?.input_tokens ?? Math.ceil(body.state.length / 3.5);
+      sendJson(res, 200, {
+        ...res2,
+        cost_inr: Number(((tokens * 4) / 1_000_000).toFixed(6)),
+      });
+      return;
+    }
+
     if (method === "POST" && path === "/v1/chat/completions") {
       const body = await readJson(req, opts.maxBodyBytes);
       if (!isValidChatRequest(body)) {
         throw new HttpError(400, "chat/completions needs a non-empty messages array of {role, content}");
       }
+      const langHeader = req.headers["x-output-language"];
+      const lang = (body.language ?? (typeof langHeader === "string" ? langHeader : undefined))?.trim();
+      if (lang && /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(lang)) body.language = lang;
       const dial = parseDial(req.headers);
       const completion = await pipeline.complete(body, dial);
       const trace = completion.trace;
@@ -223,6 +275,8 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         cost_inr: Number(trace.costInr.toFixed(6)),
         escalations: trace.escalations ?? 0,
         quality: trace.quality ?? null,
+        grounding: trace.grounding ?? null,
+        translated_to: trace.translatedTo ?? null,
         cached: trace.cache?.hit ?? false,
         blocked: trace.status === "blocked",
         latency_ms: trace.latencyMs,
@@ -233,6 +287,7 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         "x-gateway-cost-inr": String(gateway.cost_inr),
         "x-gateway-cache": String(gateway.cached),
       };
+      if (trace.grounding !== undefined) headers["x-gateway-grounding"] = trace.grounding.toFixed(3);
       if (body.stream) {
         sseChunks(res, completion);
         return;

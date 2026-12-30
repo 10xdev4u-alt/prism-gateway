@@ -72,6 +72,28 @@ Exact match first, then embedding similarity (`embeddinggemma-2`). Before servin
 
 Every request produces a trace (all seven probabilities, plan, attempts, judge scores, cache result, usage, cost, latency) in `data/traces.jsonl`, plus a hash-chained row in `data/ledger.jsonl`. `GET /v1/ledger/verify` recomputes the chain. The dashboard at `/dashboard` shows route mix, escalation rate, cache hit rate, latency quantiles and per-trace probabilities.
 
+### 7 · Grounded answers get a faithfulness check
+
+When the triage says the request needs user-supplied source material (`needs_source`) or the task is `grounded_qa`, the final answer gets one more Prism question: *is every material claim supported by the source, with no invented numbers?* The probability is stored on the trace, returned as `gateway.grounding` and `x-gateway-grounding`, and below `thresholds.grounding` the response is flagged `low_grounding_confidence` instead of being silently trusted.
+
+### 8 · Output language through Mayura
+
+Send `"language": "hi-IN"` in the body (or `x-output-language: hi-IN`) and the finished answer is translated by Mayura, chunked on sentence boundaries for the 1,000-character limit. Translation is skipped for cache lookups so a translated answer is never served to a different language.
+
+### 9 · Agent firewall — Prism gates tool calls
+
+`POST /v1/tools/check` is the same decision engine pointed at an agent's tool loop. Before a tool executes, Prism answers three calibrated questions about `{tool, arguments, context}` — exfiltration, destructive/spending action, off-task — and the gateway returns `allow` or `block` with the probabilities and the triggered reasons.
+
+```bash
+curl -s localhost:8787/v1/tools/check -H 'content-type: application/json' \
+  -d '{"tool":"sql.run","arguments":{"query":"DROP TABLE users;"},"context":"User asked to view their profile."}'
+# → {"action":"block","reasons":["tool_destructive"],"probabilities":{...}}
+```
+
+### 10 · Decisions as a service
+
+`POST /v1/decide` lets any caller use the gateway's Prism access directly: send `{state, questions}` and get typed, calibrated answers back with the cost.
+
 ---
 
 ## Quickstart
@@ -98,7 +120,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 27 tests, no API key needed (mock upstream)
+npm test                      # 39 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -111,11 +133,15 @@ npm run replay -- --policy policies/routing.yaml
 | GET | `/v1/models` | live Sarvam catalogue with prices |
 | GET | `/v1/traces` | most recent traces (`?limit=50`) |
 | GET | `/v1/traces/:id` | one trace in full |
+| POST | `/v1/tools/check` | Prism-gated tool-call firewall: `{tool, arguments, context}` → `allow` \| `block` |
+| POST | `/v1/decide` | pass-through to Prism: `{state, questions}` → typed answers |
 | POST | `/v1/feedback` | `{"traceId","verdict":"good"\|"bad"}` — appended to `data/feedback.jsonl` |
 | GET | `/v1/stats` | aggregate metrics + ledger verification |
 | GET | `/v1/ledger/verify` | re-hash the audit chain |
 | GET | `/dashboard` | live dashboard (HTML, no external assets) |
 | GET | `/health` | liveness and upstream mode |
+
+Set `GATEWAY_API_KEY` in the environment to require `Authorization: Bearer <key>` on every `/v1/*` route (`/health` and `/dashboard` stay open).
 
 Responses carry `gateway` metadata and headers:
 
@@ -132,6 +158,7 @@ x-gateway-trace: gw-1f2e3d4c
 x-gateway-model: glm5.3-flash
 x-gateway-cost-inr: 0.0004
 x-gateway-cache: false
+x-gateway-grounding: 0.912   # only when a grounding check ran
 ```
 
 ## Policies are code
@@ -225,7 +252,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              27 node:test tests
+test/              39 node:test tests
 ```
 
 ## License

@@ -22,6 +22,10 @@ export interface Trace {
   cache?: { hit: boolean; kind?: "exact" | "semantic"; similarity?: number; valid?: number };
   quality?: number;
   qualityScore?: number;
+  /** P(answer is faithful to the supplied source), when a grounding check ran. */
+  grounding?: number;
+  /** Target language code when Mayura translated the response. */
+  translatedTo?: string;
   usage?: { input: number; output: number; cachedInput: number };
   costInr: number;
   diarCostInr?: number;

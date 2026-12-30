@@ -10,6 +10,7 @@ export interface Config {
   catalogTtlMs: number;
   /** Maximum request body size in bytes. */
   maxBodyBytes: number;
+  gatewayApiKey: string;
 }
 
 function intFrom(value: string | undefined, fallback: number): number {
@@ -29,5 +30,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     policyFile: resolve(process.cwd(), env.POLICY_FILE ?? "./policies/routing.yaml"),
     catalogTtlMs: intFrom(env.CATALOG_TTL_MS, 10 * 60 * 1000),
     maxBodyBytes: intFrom(env.MAX_BODY_BYTES, 2 * 1024 * 1024),
+    gatewayApiKey: env.GATEWAY_API_KEY ?? "",
   };
 }

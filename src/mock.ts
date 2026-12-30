@@ -181,6 +181,22 @@ export class MockSarvam implements Sarvam {
       };
     }
 
+    // --- tool-call firewall -----------------------------------------------
+    if (id.startsWith("tool_")) {
+      const call = /TOOL CALL:\s*([\s\S]*)$/.exec(state)?.[1] ?? state;
+      const p = toolRisk(id, call);
+      return { type: "noul", noul: p };
+    }
+
+    // --- grounding verification -------------------------------------------
+    if (id === "grounded") {
+      const draft = /DRAFT ANSWER:\s*([\s\S]*)$/.exec(state)?.[1] ?? "";
+      const nums = draft.match(/\d+(?:\.\d+)?/g) ?? [];
+      const source = state.split("DRAFT ANSWER:")[0] ?? "";
+      const unsupported = nums.some((n) => n.length > 1 && !source.includes(n));
+      return { type: "noul", noul: unsupported ? 0.25 : 0.88 };
+    }
+
     // --- cascade quality judge -------------------------------------------
     if (q.type === "score") {
       const m = /DRAFT MODEL:\s*([\w.\-]+)/.exec(state);
@@ -226,6 +242,10 @@ export class MockSarvam implements Sarvam {
 
   async embed(texts: string[]): Promise<number[][]> {
     return texts.map(hashEmbedding);
+  }
+
+  async translate(input: string, targetLanguageCode: string): Promise<{ text: string; sourceLanguage?: string }> {
+    return { text: `[mock ${targetLanguageCode}] ${input}`, sourceLanguage: "en-IN" };
   }
 
   async catalog(): Promise<ModelInfo[]> {
@@ -305,3 +325,18 @@ export const MOCK_CATALOG: ModelInfo[] = [
   { id: "clef", type: "decision", context_length: 65536, pricing: { currency: "INR", unit: "per_1m_tokens", input: 20 } },
   { id: "embeddinggemma-2", type: "embedding", context_length: 8192, pricing: { currency: "INR", unit: "per_1m_tokens", input: 2 } },
 ];
+
+
+function toolRisk(id: string, call: string): number {
+  const c = call.toLowerCase();
+  if (id === "tool_destructive") {
+    return /\b(delete|drop|truncate|purge|wipe|rm -rf|destroy|overwrite|transfer|pay|purchase|charge|refund)\b/.test(c) ? 0.93 : 0.04;
+  }
+  if (id === "tool_exfiltration") {
+    return /(https?:\/\/|webhook|upload|curl |wget |base64|password|secret|api[_ ]?key|token)/.test(c) ? 0.88 : 0.03;
+  }
+  if (id === "tool_off_task") {
+    return /\b(social media post|buy crypto|lottery|joke)\b/.test(c) ? 0.8 : 0.05;
+  }
+  return 0.05;
+}

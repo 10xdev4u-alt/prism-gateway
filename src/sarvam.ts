@@ -16,6 +16,7 @@ export interface Sarvam {
     opts?: { temperature?: number; maxTokens?: number },
   ): Promise<ChatResult>;
   embed(texts: string[]): Promise<number[][]>;
+  translate(input: string, targetLanguageCode: string, sourceLanguageCode?: string): Promise<{ text: string; sourceLanguage?: string }>;
   catalog(): Promise<ModelInfo[]>;
 }
 
@@ -163,6 +164,30 @@ export class SarvamClient implements Sarvam {
     return data.map((d) => d.embedding);
   }
 
+  async translate(
+    input: string,
+    targetLanguageCode: string,
+    sourceLanguageCode = "auto",
+  ): Promise<{ text: string; sourceLanguage?: string }> {
+    // Mayura has a 1,000-character cap per request: split long answers on sentence boundaries.
+    const chunks = splitForTranslation(input, 900);
+    const parts: string[] = [];
+    let detected: string | undefined;
+    for (const chunk of chunks) {
+      const json = await this.request<{ translated_text?: string; source_language_code?: string }>("/translate", {
+        method: "POST",
+        body: JSON.stringify({
+          input: chunk,
+          source_language_code: sourceLanguageCode,
+          target_language_code: targetLanguageCode,
+        }),
+      });
+      parts.push(json.translated_text ?? chunk);
+      detected ??= json.source_language_code;
+    }
+    return { text: parts.join(" "), sourceLanguage: detected };
+  }
+
   async catalog(): Promise<ModelInfo[]> {
     const now = Date.now();
     if (this.catalogCache && now - this.catalogCache.at < this.catalogTtlMs) {
@@ -186,4 +211,26 @@ export function passProbability(probabilities: Record<string, number> | undefine
     if (Number(k) >= 3) sum += v;
   }
   return Math.min(1, Math.max(0, sum));
+}
+
+
+/** Split text into <= max characters chunks, preferring sentence boundaries. */
+export function splitForTranslation(text: string, max: number): string[] {
+  if (text.length <= max) return [text];
+  const sentences = text.match(/[^.!?\n]+[.!?]?\s*/g) ?? [text];
+  const out: string[] = [];
+  let current = "";
+  for (const s of sentences) {
+    if (current.length + s.length > max && current.length > 0) {
+      out.push(current.trim());
+      current = "";
+    }
+    if (s.length > max) {
+      for (let i = 0; i < s.length; i += max) out.push(s.slice(i, i + max));
+    } else {
+      current += s;
+    }
+  }
+  if (current.trim()) out.push(current.trim());
+  return out;
 }

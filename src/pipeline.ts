@@ -4,7 +4,7 @@ import { normalizePrompt, type SemanticCache } from "./cache.ts";
 import { runCascade, type Attempt } from "./cascade.ts";
 import { summarizeTriage, triage, triageState } from "./decisions.ts";
 import { noul, planFor, type Policy } from "./policy.ts";
-import { CACHE_VALIDITY_QUESTION } from "./questions.ts";
+import { CACHE_VALIDITY_QUESTION, GROUNDING_QUESTION } from "./questions.ts";
 import type { Sarvam } from "./sarvam.ts";
 import { previewOf, type Trace, type TraceStore } from "./trace.ts";
 import type { ChatRequest, ModelInfo, PrismAnswer, RequestDial } from "./types.ts";
@@ -82,7 +82,7 @@ export class Pipeline {
 
       // ---- Stage 2: cache (text match, semantic match, Prism validity) ----
       let validityCostInr = 0;
-      if (policy.cache.enabled && summary.longContext < 0.5) {
+      if (policy.cache.enabled && summary.longContext < 0.5 && !req.language) {
         const promptText = normalizePrompt(messages);
         const found = cache.exact(promptText) ?? (await cache.semantic(promptText));
         if (found) {
@@ -133,6 +133,34 @@ export class Pipeline {
         requestText: lastUser,
       });
 
+      // ---- Grounded answers get a faithfulness check ----------------------
+      let content = cascade.content;
+      let grounding: number | undefined;
+      let extraCostInr = 0;
+      if (summary.needsSource >= 0.5 || summary.task === "grounded_qa") {
+        try {
+          const gState = `SOURCE MATERIAL AND CONVERSATION:\n${state}\n\nDRAFT ANSWER:\n${content}`;
+          const gres = await client.decide(gState, { grounded: GROUNDING_QUESTION }, policy.cascade.judgeModel);
+          grounding = noul(gres.answers.grounded);
+          extraCostInr += ((gres.usage?.input_tokens ?? Math.ceil(gState.length / 3.5)) * PRISM_INR_PER_M) / 1_000_000;
+          trace.grounding = grounding;
+          if (grounding < policy.thresholds.grounding) trace.warning = "low_grounding_confidence";
+        } catch {
+          // A verification failure must not discard a good answer.
+        }
+      }
+
+      // ---- Optional output-language translation (Mayura) -----------------
+      if (req.language) {
+        try {
+          const translated = await client.translate(content, req.language);
+          content = translated.text;
+          trace.translatedTo = req.language;
+        } catch {
+          trace.warning = trace.warning ? `${trace.warning};translation_failed` : "translation_failed";
+        }
+      }
+
       // ---- Trace ---------------------------------------------------------
       const usage = cascade.attempts.reduce(
         (u, a) => ({
@@ -149,17 +177,17 @@ export class Pipeline {
       trace.quality = cascade.quality;
       trace.qualityScore = cascade.qualityScore;
       trace.usage = usage;
-      trace.costInr = diarCostInr + cascade.costInr;
+      trace.costInr = diarCostInr + cascade.costInr + extraCostInr;
       trace.diarCostInr = diarCostInr;
-      if (cascade.warning) trace.warning = cascade.warning;
+      if (cascade.warning) trace.warning = trace.warning ?? cascade.warning;
       trace.latencyMs = Math.round(performance.now() - started);
 
-      if (policy.cache.enabled && summary.longContext < 0.5) {
-        await cache.put(normalizePrompt(messages), cascade.content, cascade.model);
+      if (policy.cache.enabled && summary.longContext < 0.5 && !req.language) {
+        await cache.put(normalizePrompt(messages), content, cascade.model);
       }
 
       store.save(trace);
-      return { id, content: cascade.content, model: cascade.model, trace };
+      return { id, content, model: cascade.model, trace };
     } catch (e) {
       trace.status = "error";
       trace.error = e instanceof Error ? e.message : String(e);
