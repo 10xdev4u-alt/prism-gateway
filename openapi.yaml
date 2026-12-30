@@ -1,0 +1,246 @@
+openapi: 3.1.0
+info:
+  title: prism-gateway
+  version: 0.1.0
+  description: |
+    Decision-native LLM gateway for Sarvam Token Factory. Every request is triaged
+    by Sarvam Prism before a token is generated, routed along a policy ladder and
+    judged for quality before it is returned.
+servers:
+  - url: http://localhost:8787
+paths:
+  /health:
+    get:
+      summary: Liveness and upstream mode
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  service: { type: string }
+                  upstream: { type: string, enum: [sarvam, mock] }
+                  uptimeSeconds: { type: integer }
+  /v1/models:
+    get:
+      summary: Live Sarvam model catalogue with prices
+      responses:
+        "200":
+          description: OpenAI-style model list
+  /v1/chat/completions:
+    post:
+      summary: OpenAI-compatible chat completions through the decision pipeline
+      parameters:
+        - name: x-quality-floor
+          in: header
+          schema: { type: number, minimum: 0, maximum: 1 }
+          description: P(quality >= 3) the draft must clear before the cascade stops.
+        - name: x-cost-ceiling
+          in: header
+          schema: { type: number }
+          description: Hard cap in INR on model + judge spend for this request.
+        - name: x-output-language
+          in: header
+          schema: { type: string, example: hi-IN }
+          description: Translate the finished answer with Mayura.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                model: { type: string, description: Recorded only; the policy chooses the route. }
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    required: [role, content]
+                    properties:
+                      role: { type: string, enum: [system, user, assistant, tool] }
+                      content: { type: string }
+                stream: { type: boolean }
+                temperature: { type: number }
+                max_tokens: { type: integer }
+                language: { type: string, description: BCP-47 target language for Mayura translation. }
+                tools: { type: array, items: { type: object } }
+                tool_choice: {}
+                response_format: {}
+      responses:
+        "200":
+          description: Completion (or SSE stream when stream=true)
+          headers:
+            x-gateway-trace: { schema: { type: string } }
+            x-gateway-model: { schema: { type: string } }
+            x-gateway-cost-inr: { schema: { type: string } }
+            x-gateway-cache: { schema: { type: string } }
+            x-gateway-grounding: { schema: { type: string } }
+  /v1/traces:
+    get:
+      summary: Recent traces
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+      responses:
+        "200":
+          description: Trace list
+  /v1/traces/{id}:
+    get:
+      summary: One trace in full
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Trace }
+        "404": { description: Not found }
+  /v1/stats:
+    get:
+      summary: Aggregate metrics and ledger verification
+      responses:
+        "200": { description: Stats }
+  /v1/calibration:
+    get:
+      summary: Feedback-based calibration (Brier score and reliability buckets)
+      responses:
+        "200": { description: Calibration report }
+  /v1/ledger/verify:
+    get:
+      summary: Recompute the hash chain over recorded traces
+      responses:
+        "200": { description: "{ok, rows, brokenAt?}" }
+  /v1/feedback:
+    post:
+      summary: Record whether an answer was good or bad
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [traceId, verdict]
+              properties:
+                traceId: { type: string }
+                verdict: { type: string, enum: [good, bad] }
+                note: { type: string }
+      responses:
+        "200": { description: Recorded }
+  /v1/tools/check:
+    post:
+      summary: Prism-gated agent tool-call firewall
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool]
+              properties:
+                tool: { type: string }
+                arguments: {}
+                context: { type: string }
+      responses:
+        "200":
+          description: allow or block with probabilities and reasons
+          headers:
+            x-gateway-tool-action: { schema: { type: string, enum: [allow, block] } }
+  /v1/decide:
+    post:
+      summary: Pass a state and typed questions straight to Prism
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state, questions]
+              properties:
+                state: { type: string }
+                questions:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    required: [type]
+                    properties:
+                      type: { type: string, enum: [noul, choice, score] }
+                      instructions: { type: string }
+                      criteria: {}
+      responses:
+        "200": { description: Typed answers with probabilities }
+  /v1/compare:
+    post:
+      summary: Shoot one prompt at several models and judge each answer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt: { type: string }
+                models: { type: array, items: { type: string } }
+                judge: { type: boolean, default: true }
+      responses:
+        "200": { description: Per-model answer, quality, cost and latency }
+  /v1/audio/transcribe:
+    post:
+      summary: Base64 WAV to transcript (Saaras v4)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio: { type: string, description: Base64 audio }
+                language_code: { type: string }
+      responses:
+        "200": { description: Transcript and detected language }
+  /v1/audio/speak:
+    post:
+      summary: Text to speech (Bulbul v4 Flash)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text, language_code]
+              properties:
+                text: { type: string }
+                language_code: { type: string }
+                speaker: { type: string }
+      responses:
+        "200": { description: Base64 audio and codec }
+  /v1/audio/chat:
+    post:
+      summary: Audio in, answer text and audio out
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio: { type: string }
+                language: { type: string }
+                speaker: { type: string }
+      responses:
+        "200": { description: Transcript, answer, audio and gateway metadata }
+  /metrics:
+    get:
+      summary: Prometheus text exposition
+      responses:
+        "200":
+          description: Metrics
+          content:
+            text/plain: {}

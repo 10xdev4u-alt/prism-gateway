@@ -152,6 +152,8 @@ npm run replay -- --policy policies/routing.yaml
 
 ## HTTP API
 
+The same surface is described in [`openapi.yaml`](openapi.yaml) for client generators and API tools.
+
 | Method | Path | Description |
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI-compatible chat completions (`stream: true` streams from the first rung; non-streaming runs the judged cascade) |
