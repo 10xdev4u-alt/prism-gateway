@@ -283,6 +283,24 @@ export function createGatewayServer(opts: GatewayOptions): Server {
       return;
     }
 
+    if (method === "GET" && path === "/v1/usage") {
+      const byDay: Record<string, { requests: number; costInr: number; input: number; output: number }> = {};
+      const byModel: Record<string, { requests: number; costInr: number }> = {};
+      for (const t of store.all()) {
+        const day = t.createdAt.slice(0, 10);
+        const d = (byDay[day] ??= { requests: 0, costInr: 0, input: 0, output: 0 });
+        d.requests += 1;
+        d.costInr += t.costInr ?? 0;
+        d.input += t.usage?.input ?? 0;
+        d.output += t.usage?.output ?? 0;
+        const m = (byModel[t.model ?? "none"] ??= { requests: 0, costInr: 0 });
+        m.requests += 1;
+        m.costInr += t.costInr ?? 0;
+      }
+      sendJson(res, 200, { byDay, byModel });
+      return;
+    }
+
     if (method === "GET" && path === "/v1/calibration") {
       sendJson(res, 200, computeCalibration(store, feedbackFile));
       return;
@@ -418,6 +436,24 @@ export function createGatewayServer(opts: GatewayOptions): Server {
         },
         { "x-gateway-trace": trace.id },
       );
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/embeddings") {
+      const body = (await readJson(req, opts.maxBodyBytes)) as { input?: string | string[]; model?: string };
+      const inputs = typeof body.input === "string" ? [body.input] : Array.isArray(body.input) ? body.input.map(String) : null;
+      if (!inputs || inputs.length === 0) {
+        throw new HttpError(400, 'embeddings needs {"input": "text" | ["text", ...]}');
+      }
+      const vectors = await client.embed(inputs.slice(0, 64));
+      const tokens = inputs.reduce((n, t) => n + Math.ceil(t.length / 3.5), 0);
+      sendJson(res, 200, {
+        object: "list",
+        model: "embeddinggemma-2",
+        data: vectors.map((embedding, index) => ({ object: "embedding", index, embedding })),
+        usage: { prompt_tokens: tokens, total_tokens: tokens },
+        cost_inr: Number(((tokens * 2) / 1_000_000).toFixed(6)),
+      });
       return;
     }
 

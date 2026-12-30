@@ -196,3 +196,37 @@ test("compare validates its prompt", async () => {
   const res = await post("/v1/compare", { models: ["sarvam-105b"] });
   assert.equal(res.status, 400);
 });
+
+test("embeddings proxy returns OpenAI-shaped vectors", async () => {
+  const res = await post("/v1/embeddings", { input: ["what is the capital of India?", "hello"] });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as {
+    object: string;
+    data: Array<{ object: string; index: number; embedding: number[] }>;
+    usage: { prompt_tokens: number };
+  };
+  assert.equal(json.object, "list");
+  assert.equal(json.data.length, 2);
+  assert.equal(json.data[0]?.object, "embedding");
+  assert.ok((json.data[0]?.embedding.length ?? 0) > 0);
+  assert.ok(json.usage.prompt_tokens > 0);
+});
+
+test("embeddings rejects an empty input", async () => {
+  const res = await post("/v1/embeddings", {});
+  assert.equal(res.status, 400);
+});
+
+test("GET /v1/usage aggregates by day and model", async () => {
+  const res = await fetch(`${base}/v1/usage`);
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as {
+    byDay: Record<string, { requests: number; costInr: number }>;
+    byModel: Record<string, { requests: number }>;
+  };
+  const days = Object.keys(json.byDay);
+  assert.ok(days.length >= 1);
+  const first = json.byDay[days[0] as string];
+  assert.ok((first?.requests ?? 0) >= 1);
+  assert.ok(Object.keys(json.byModel).length >= 1);
+});

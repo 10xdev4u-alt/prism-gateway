@@ -145,7 +145,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 51 tests, no API key needed (mock upstream)
+npm test                      # 54 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -167,6 +167,8 @@ The same surface is described in [`openapi.yaml`](openapi.yaml) for client gener
 | POST | `/v1/audio/speak` | text → Bulbul v4 Flash speech |
 | POST | `/v1/audio/chat` | audio → transcript → triage → answer → speech |
 | GET | `/metrics` | Prometheus text: request counts by status, cost, latency quantiles, route runs, cache hit and escalation rates |
+| POST | `/v1/embeddings` | OpenAI-compatible embeddings proxy (EmbeddingGemma 2) |
+| GET | `/v1/usage` | cost and tokens aggregated by day and by model |
 | POST | `/v1/feedback` | `{"traceId","verdict":"good"\|"bad"}` — appended to `data/feedback.jsonl` |
 | GET | `/v1/stats` | aggregate metrics + ledger verification |
 | GET | `/v1/calibration` | Brier score and reliability buckets from feedback vs the gateway's quality score |
@@ -303,7 +305,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              51 node:test tests
+test/              54 node:test tests
 ```
 
 ## License
