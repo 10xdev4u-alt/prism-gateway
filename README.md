@@ -59,7 +59,7 @@ A policy threshold is a probability, not a boolean. If a decision lands inside t
 
 ### 4 · The cache does not trust itself
 
-Exact match first, then embedding similarity (`embeddinggemma-2`). Before serving any hit, Prism answers a validity question over `{cached question, cached answer, new request}` — so a near-duplicate that changes a number or a negation gets a fresh answer instead of a stale one.
+Exact match first, then embedding similarity (`embeddinggemma-2`). Before serving any hit, Prism answers a validity question over `{cached question, cached answer, new request}` — so a near-duplicate that changes a number or a negation gets a fresh answer instead of a stale one. Entries persist to `data/cache.json`, so a restart keeps the warm cache.
 
 ### 5 · Dials per request
 
@@ -134,7 +134,7 @@ bash examples/curl.sh
 
 ```bash
 npm run typecheck             # tsc --noEmit
-npm test                      # 46 tests, no API key needed (mock upstream)
+npm test                      # 48 tests, no API key needed (mock upstream)
 npm run eval -- --limit 20    # evaluation harness → reports/eval-report.md
 npm run replay -- --policy policies/routing.yaml
 ```
@@ -155,6 +155,7 @@ npm run replay -- --policy policies/routing.yaml
 | GET | `/metrics` | Prometheus text: request counts by status, cost, latency quantiles, route runs, cache hit and escalation rates |
 | POST | `/v1/feedback` | `{"traceId","verdict":"good"\|"bad"}` — appended to `data/feedback.jsonl` |
 | GET | `/v1/stats` | aggregate metrics + ledger verification |
+| GET | `/v1/calibration` | Brier score and reliability buckets from feedback vs the gateway's quality score |
 | GET | `/v1/ledger/verify` | re-hash the audit chain |
 | GET | `/dashboard` | live dashboard (HTML, no external assets) |
 | GET | `/health` | liveness and upstream mode |
@@ -270,7 +271,7 @@ src/
 policies/routing.yaml
 eval/prompts.jsonl
 web/dashboard.html
-test/              46 node:test tests
+test/              48 node:test tests
 ```
 
 ## License
